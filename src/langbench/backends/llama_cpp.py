@@ -1,0 +1,275 @@
+"""Managed llama-server backend with VRAM safety checks and OpenAI-compatible client."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+DEFAULT_LLAMA_SERVER_BIN = Path("/opt/docker/llama-nv100/bin/llama-server")
+DEFAULT_LLAMA_LIB_DIR = Path("/opt/docker/llama-nv100/bin")
+
+
+def query_free_vram_mib() -> int | None:
+    """Query free VRAM in MiB on CUDA0 via nvidia-smi, returning None if unavailable."""
+    try:
+        out = subprocess.check_output(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            text=True,
+            timeout=5,
+        )
+        lines = [line.strip() for line in out.splitlines() if line.strip()]
+        if not lines:
+            return None
+        return int(lines[0])
+    except Exception:
+        return None
+
+
+def pick_safe_ngl(model_path: Path, reserve_mib: int = 2500) -> tuple[int, list[str], int | None]:
+    """Select safe -ngl and tensor overrides based on model size, MoE structure, and free VRAM."""
+    free_mib = query_free_vram_mib()
+    size_mib = model_path.stat().st_size // (1024 * 1024)
+    if free_mib is None:
+        return 0, [], None
+
+    # Full offload when model + KV/compute buffer (~1200 MiB) + reserve headroom fit comfortably.
+    if free_mib >= (size_mib + 1200 + reserve_mib):
+        return 99, [], free_mib
+
+    # MoE hybrid offload: keep attention/shared tensors on GPU, experts on CPU.
+    low_name = model_path.name.lower()
+    if ("a3b" in low_name or "moe" in low_name) and free_mib >= 4500:
+        return 99, [".ffn_.*_exps.=CPU"], free_mib
+
+    # Conservative partial offload for large dense models without risking OOM.
+    if free_mib >= 5000 and size_mib > 0:
+        budget = min(3500, free_mib - 2800)
+        if budget > 500:
+            est_ngl = max(0, min(14, int((budget / size_mib) * 48)))
+            return est_ngl, [], free_mib
+
+    return 0, [], free_mib
+
+
+def _find_free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+@dataclass
+class GenerationResult:
+    """Result from a single chat completion call."""
+
+    text: str
+    latency_s: float
+    prompt_tokens: int | None
+    completion_tokens: int | None
+
+
+class LlamaCppClient:
+    """Client for an OpenAI-compatible llama-server endpoint, optionally managing its process."""
+
+    def __init__(
+        self,
+        model_path: Path | None = None,
+        base_url: str | None = None,
+        adapter: str = "default",
+        ctx_size: int = 4096,
+        threads: int = 8,
+        ngl: int | None = None,
+        request_timeout_s: float = 300.0,
+        server_bin: Path = DEFAULT_LLAMA_SERVER_BIN,
+        lib_dir: Path = DEFAULT_LLAMA_LIB_DIR,
+    ) -> None:
+        if model_path is None and base_url is None:
+            raise ValueError("Provide either model_path or base_url.")
+        self.model_path = model_path
+        self.base_url = base_url.rstrip("/") if base_url else None
+        self.adapter = adapter
+        self.ctx_size = ctx_size
+        self.threads = threads
+        self.ngl = ngl
+        self.request_timeout_s = request_timeout_s
+        self.server_bin = server_bin
+        self.lib_dir = lib_dir
+        self._proc: subprocess.Popen[str] | None = None
+        self._http: httpx.Client | None = None
+        self.active_ngl: int | None = None
+        self.active_tensor_overrides: list[str] = []
+        self.free_vram_mib_at_start: int | None = None
+        self._log_file = None
+
+    def __enter__(self) -> LlamaCppClient:
+        self.start()
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self.stop()
+
+    def start(self) -> None:
+        """Start managed llama-server if base_url was not supplied, then wait for /health."""
+        self._http = httpx.Client(timeout=self.request_timeout_s)
+        if self.base_url is not None:
+            self._wait_healthy(timeout_s=30.0)
+            return
+
+        assert self.model_path is not None
+        if not self.model_path.exists():
+            raise FileNotFoundError(f"Model file not found: {self.model_path}")
+
+        port = _find_free_port()
+        self.base_url = f"http://127.0.0.1:{port}"
+
+        if self.ngl is None:
+            chosen_ngl, tensor_overrides, free_mib = pick_safe_ngl(self.model_path)
+        else:
+            chosen_ngl = self.ngl
+            tensor_overrides = []
+            free_mib = query_free_vram_mib()
+        self.active_ngl = chosen_ngl
+        self.active_tensor_overrides = tensor_overrides
+        self.free_vram_mib_at_start = free_mib
+
+        cmd = [
+            str(self.server_bin),
+            "--model",
+            str(self.model_path),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--ctx-size",
+            str(self.ctx_size),
+            "--n-gpu-layers",
+            str(chosen_ngl),
+            "--threads",
+            str(self.threads),
+            "--parallel",
+            "1",
+        ]
+        for ov in tensor_overrides:
+            cmd.extend(["-ot", ov])
+
+        if self.adapter == "qwen_nothink":
+            cmd.extend(["--chat-template-kwargs", json.dumps({"enable_thinking": False})])
+
+        env = os.environ.copy()
+        existing_ld = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{self.lib_dir}:{existing_ld}" if existing_ld else str(self.lib_dir)
+
+        log_path = Path(f"/tmp/langbench_{self.model_path.stem}_{port}.log")
+        self._log_file = log_path.open("w", encoding="utf-8")
+        self._proc = subprocess.Popen(
+            cmd,
+            stdout=self._log_file,
+            stderr=subprocess.STDOUT,
+            env=env,
+            text=True,
+        )
+        self._wait_healthy(timeout_s=180.0, log_path=log_path)
+
+    def _wait_healthy(self, timeout_s: float = 180.0, log_path: Path | None = None) -> None:
+        assert self._http is not None and self.base_url is not None
+        deadline = time.monotonic() + timeout_s
+        last_err = ""
+        while time.monotonic() < deadline:
+            if self._proc is not None and self._proc.poll() is not None:
+                tail = ""
+                if log_path and log_path.exists():
+                    tail = log_path.read_text(encoding="utf-8", errors="replace")[-1500:]
+                raise RuntimeError(
+                    f"llama-server exited early with code {self._proc.returncode}.\n{tail}"
+                )
+            try:
+                resp = self._http.get(f"{self.base_url}/health")
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if data.get("status") == "ok":
+                        return
+                last_err = f"status={resp.status_code} body={resp.text[:200]}"
+            except Exception as exc:
+                last_err = str(exc)
+            time.sleep(0.5)
+        raise TimeoutError(f"llama-server did not become healthy within {timeout_s}s: {last_err}")
+
+    def chat(
+        self,
+        messages: list[dict[str, str]],
+        max_tokens: int = 512,
+        temperature: float = 0.0,
+    ) -> GenerationResult:
+        """Send a chat completion request (or formatted /completion for translategemma)."""
+        assert self._http is not None and self.base_url is not None
+        if self.adapter == "translategemma":
+            user_text = "\n\n".join(m["content"] for m in messages if m.get("content"))
+            prompt = f"<start_of_turn>user\n{user_text}<end_of_turn>\n<start_of_turn>model\n"
+            t0 = time.perf_counter()
+            resp = self._http.post(
+                f"{self.base_url}/completion",
+                json={
+                    "prompt": prompt,
+                    "n_predict": max_tokens,
+                    "temperature": temperature,
+                    "stop": ["<end_of_turn>", "<eos>"],
+                    "stream": False,
+                },
+            )
+            elapsed = time.perf_counter() - t0
+            resp.raise_for_status()
+            data = resp.json()
+            timings = data.get("timings") or {}
+            return GenerationResult(
+                text=data.get("content") or "",
+                latency_s=elapsed,
+                prompt_tokens=timings.get("prompt_n") or data.get("tokens_evaluated"),
+                completion_tokens=timings.get("predicted_n") or data.get("tokens_predicted"),
+            )
+
+        payload: dict[str, Any] = {
+            "model": self.model_path.name if self.model_path else "local-model",
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            "stream": False,
+        }
+        t0 = time.perf_counter()
+        resp = self._http.post(f"{self.base_url}/v1/chat/completions", json=payload)
+        elapsed = time.perf_counter() - t0
+        resp.raise_for_status()
+        data = resp.json()
+        choice = data["choices"][0]["message"]
+        text = choice.get("content") or ""
+        usage = data.get("usage") or {}
+        return GenerationResult(
+            text=text,
+            latency_s=elapsed,
+            prompt_tokens=usage.get("prompt_tokens"),
+            completion_tokens=usage.get("completion_tokens"),
+        )
+
+    def stop(self) -> None:
+        """Terminate managed llama-server process and close HTTP client."""
+        if self._http is not None:
+            self._http.close()
+            self._http = None
+        if self._proc is not None:
+            if self._proc.poll() is None:
+                self._proc.terminate()
+                try:
+                    self._proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self._proc.kill()
+                    self._proc.wait(timeout=5)
+            self._proc = None
+        if self._log_file is not None:
+            self._log_file.close()
+            self._log_file = None

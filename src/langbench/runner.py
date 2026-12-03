@@ -143,6 +143,8 @@ def evaluate_item(
         "track": track,
         "dataset": item["dataset"],
         "domain": item["domain"],
+        "difficulty": item.get("difficulty", "standard"),
+        "category": item.get("category", "standard"),
         "source_iso": src_iso,
         "target_isos": target_isos,
         "source_text": src_text,

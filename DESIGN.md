@@ -36,4 +36,16 @@ For any future incomplete parallel dataset, `langbench fill-gaps` implements **M
    - `Qwen3.8-27B-Cold-Fusion`: Launched with `--chat-template-kwargs '{"enable_thinking": false}'` and `<think>` stripping in parser.
    - `Hy-MT3-30B-A3B` & `Hy-MT3-7B`: Standard chat completions with `<think>` stripping fallback.
 4. **Hardware & VRAM Safety**: Pre-launch `nvidia-smi` free-memory check reserves 2500 MiB headroom on the 16 GB V100 (co-existing with active workloads), offloading $\le 5.5\text{ GB}$ models (`Hy-MT3-7B`, `plamo-3-translate-8b`) to GPU and running larger 15–28 GB models safely on the 24-thread AVX-512 CPU + 121 GB RAM.
-5. **Statistical Tiering & Resumability**: Deterministic seeded `smoke` (28 prompts / 56 target evals), `fast` (140 / 252), and `full` (868 / 1,148) manifests with append-only resumable JSONL output.
+5. **Statistical Tiering & Resumability**: Deterministic seeded `smoke` (28 prompts / 56 target evals), `hard` (28 high-difficulty prompts / 56 target evals), `fast` (140 / 252), and `full` (868 / 1,148) manifests with append-only resumable JSONL output.
+
+## 5. High-Level Hard Tier, Final Overall Score & Judge Attribution
+- **High-Level `hard` Manifest (`data/manifests/hard.jsonl`)**: `28` difficulty-filtered prompts (`14` Track 1 + `14` Track 2 = `56` target evals across all 14 languages) stratified across three hard categories (`src/langbench/hard_suite.py`):
+  - `slang_colloquial`: Informal dialogue, slang, contractions, exclamations, and social/speech registers.
+  - `technical_jargon`: Scientific, medical, engineering, and unit/acronym-dense segments (with uppercase-shouting guards).
+  - `complex_literary`: Multi-clause, semicolon/em-dash/colon-heavy, and literary register sentences.
+  - Plus `CURATED_STRESS_SEEDS` (6 non-English-origin extreme slang/technical stress seeds expandable via `langbench fill-gaps`).
+- **Final Overall Score (`0–100`)**: Composite deliverable combining Track 1 and Track 2 (`0.50 * Track1_Score + 0.50 * Track2_Score - 0.50 * Mean_EN_Leak_Pct`):
+  - *Hybrid mode (`hybrid_judge_lexical`)*: `Track1 = 0.55*Judge + 0.35*chrF++ + 0.10*Compliance`, `Track2 = 0.50*Judge + 0.30*chrF++ + 0.10*Source_LID + 0.10*Compliance`.
+  - *Lexical-only fallback (`lexical_only`)*: `Track1 = 0.80*chrF++ + 0.20*Compliance`, `Track2 = 0.70*chrF++ + 0.15*Source_LID + 0.15*Compliance`.
+- **Explicit Judge Attribution**: Every judged JSONL record and Markdown/JSON report explicitly records the `judge_model` name (plus a family-overlap bias disclosure when a judge shares a model family with a candidate).
+

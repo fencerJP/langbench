@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0] - 2026-12-04
+### Added
+- Composite `Final Overall Score` (`0–100`) combining Track 1, Track 2, MQM judge accuracy, `chrF++`, target compliance, source LID accuracy, and English-leak penalty.
+- Explicit `judge_model` attribution across JSONL predictions, JSON summaries, and Markdown leaderboard reports (including family-overlap disclosure).
+- High-level `hard` benchmark tier (`data/manifests/hard.jsonl`, 28 prompts / 56 target evals) stratified across `slang_colloquial`, `technical_jargon`, and `complex_literary` (`src/langbench/hard_suite.py`), plus `CURATED_STRESS_SEEDS`.
+- Reasoning-off flags (`--reasoning off --reasoning-budget 0`) for Qwen models and `--max-per-track` support in `langbench judge`.
+
 ## [0.1.0] - 2026-12-03
 ### Added
 - 14-language registry covering 9 language families and 7 writing scripts (`en`, `zh`, `hi`, `es`, `ar`, `fr`, `pt`, `ru`, `id`, `ja`, `sw`, `tr`, `vi`, `ko`).

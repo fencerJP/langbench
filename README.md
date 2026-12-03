@@ -22,11 +22,16 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 2. Build unified 14-way corpus and smoke/fast/full manifests
 .venv/bin/langbench build-manifests --databank /mnt/Media/Downloads/databank/translation
 
-# 3. Run benchmark on a local GGUF model (or --base-url for running llama-server)
-.venv/bin/langbench run --tier smoke --model /opt/models/Hy-MT3-7B/Hy-MT3-7B-Q4_K_M.gguf
+# 3. Run benchmark on a local GGUF model (tiers: smoke, hard, fast, full)
+.venv/bin/langbench run --tier hard --model /opt/models/Hy-MT3-7B/Hy-MT3-7B-Q4_K_M.gguf
 
-# 4. Generate comparative Markdown + JSON report
-.venv/bin/langbench report results/smoke_*.jsonl --out-md results/smoke_report.md
+# 4. Score semantic accuracy with an explicit Judge Model (MQM 0-100)
+.venv/bin/langbench judge results/hard_Hy-MT3-7B.jsonl \
+  --model /opt/models/Qwen-3.5-4B/Qwen3.5-4B-IQ4_NL.gguf \
+  --judge-name Qwen3.5-4B-IQ4_NL
+
+# 5. Generate comparative report with Final Overall Score & Judge Attribution
+.venv/bin/langbench report results/hard_*.jsonl --out-md results/hard_report.md
 ```
 
 ## Multi-Model Consensus Gap-Filling

@@ -11,6 +11,7 @@ from typing import Any
 import pyarrow.parquet as pq
 
 from langbench.download import DEFAULT_DATABANK_DIR
+from langbench.hard_suite import score_difficulty
 from langbench.languages import ALL_ISOS, LANG_BY_ISO, LANGUAGES
 
 DEFAULT_DATA_DIR = Path("data")
@@ -180,13 +181,36 @@ def _pick_diverse_triplet(src_iso: str, rng: random.Random, include_en: bool) ->
 
 
 def _eligible_pool(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Group reasonably sized parallel records (25..420 chars in EN) by dataset."""
+    """Group reasonably sized parallel records (25..420 chars in EN) by dataset with difficulty tags."""
     by_ds: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for rec in records:
         en_len = len(rec["translations"]["en"])
         if 25 <= en_len <= 420:
-            by_ds[rec["dataset"]].append(rec)
+            cat, dscore = score_difficulty(rec)
+            enriched = dict(rec)
+            enriched["category"] = cat
+            enriched["difficulty_score"] = dscore
+            enriched["difficulty"] = "hard" if cat != "standard" else "standard"
+            by_ds[rec["dataset"]].append(enriched)
     return by_ds
+
+
+def _eligible_hard_pools(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """Collect highest-scoring hard records grouped by category."""
+    by_cat: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for rec in records:
+        en_len = len(rec["translations"]["en"])
+        if 30 <= en_len <= 420:
+            cat, dscore = score_difficulty(rec)
+            if cat != "standard":
+                enriched = dict(rec)
+                enriched["category"] = cat
+                enriched["difficulty_score"] = dscore
+                enriched["difficulty"] = "hard"
+                by_cat[cat].append(enriched)
+    for cat in by_cat:
+        by_cat[cat].sort(key=lambda r: (r["difficulty_score"], len(r["translations"]["en"])), reverse=True)
+    return by_cat
 
 
 def _sample_record(
@@ -248,6 +272,8 @@ def generate_manifests(
                         "source_uid": rec["uid"],
                         "dataset": rec["dataset"],
                         "domain": rec["domain"],
+                        "difficulty": rec.get("difficulty", "standard"),
+                        "category": rec.get("category", "standard"),
                         "source_iso": src_iso,
                         "target_isos": [tgt_iso],
                         "source_text": rec["translations"][src_iso],
@@ -270,6 +296,8 @@ def generate_manifests(
                         "source_uid": rec["uid"],
                         "dataset": rec["dataset"],
                         "domain": rec["domain"],
+                        "difficulty": rec.get("difficulty", "standard"),
+                        "category": rec.get("category", "standard"),
                         "source_iso": src_iso,
                         "target_isos": targets,
                         "source_text": rec["translations"][src_iso],
@@ -289,6 +317,75 @@ def generate_manifests(
             "track1_prompts": t1_count,
             "track2_prompts": t2_count,
             "total_target_evals": sum(len(it["target_isos"]) for it in items),
+        }
+
+    # Generate high-level 'hard' benchmark tier (slang, technical jargon, complex literary)
+    hard_pools = _eligible_hard_pools(records)
+    hard_cats = [c for c in ("slang_colloquial", "technical_jargon", "complex_literary") if hard_pools.get(c)]
+    if hard_cats:
+        rng = random.Random(f"{seed}:hard")
+        used_hard_uids: set[str] = set()
+        hard_items: list[dict[str, Any]] = []
+
+        def _pick_hard(cat_idx: int) -> dict[str, Any]:
+            cat = hard_cats[cat_idx % len(hard_cats)]
+            pool = hard_pools[cat][:60]  # top 60 hardest per category
+            for candidate in pool:
+                if candidate["uid"] not in used_hard_uids:
+                    used_hard_uids.add(candidate["uid"])
+                    return candidate
+            return rng.choice(pool)
+
+        for src_idx, src_iso in enumerate(ALL_ISOS):
+            other_isos = [iso for iso in ALL_ISOS if iso != src_iso]
+            tgt_iso = other_isos[src_idx % len(other_isos)]
+            rec = _pick_hard(src_idx)
+            hard_items.append(
+                {
+                    "item_id": f"hard_t1_{src_iso}_{tgt_iso}_0",
+                    "track": "detect_single",
+                    "source_uid": rec["uid"],
+                    "dataset": rec["dataset"],
+                    "domain": rec["domain"],
+                    "difficulty": "hard",
+                    "category": rec["category"],
+                    "source_iso": src_iso,
+                    "target_isos": [tgt_iso],
+                    "source_text": rec["translations"][src_iso],
+                    "references": {tgt_iso: rec["translations"][tgt_iso]},
+                }
+            )
+
+        for src_idx, src_iso in enumerate(ALL_ISOS):
+            include_en = src_iso != "en" and (src_idx % 4 == 0)
+            targets = _pick_diverse_triplet(src_iso, rng, include_en=include_en)
+            rec = _pick_hard(src_idx + 1)
+            hard_items.append(
+                {
+                    "item_id": f"hard_t2_{src_iso}_0",
+                    "track": "detect_multi",
+                    "source_uid": rec["uid"],
+                    "dataset": rec["dataset"],
+                    "domain": rec["domain"],
+                    "difficulty": "hard",
+                    "category": rec["category"],
+                    "source_iso": src_iso,
+                    "target_isos": targets,
+                    "source_text": rec["translations"][src_iso],
+                    "references": {t: rec["translations"][t] for t in targets},
+                }
+            )
+
+        hard_path = manifest_dir / "hard.jsonl"
+        with hard_path.open("w", encoding="utf-8") as f:
+            for item in hard_items:
+                f.write(json.dumps(item, ensure_ascii=False) + "\n")
+
+        summary["hard"] = {
+            "total_prompts": len(hard_items),
+            "track1_prompts": 14,
+            "track2_prompts": 14,
+            "total_target_evals": sum(len(it["target_isos"]) for it in hard_items),
         }
 
     return summary

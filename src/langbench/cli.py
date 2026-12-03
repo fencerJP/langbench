@@ -211,18 +211,39 @@ def rescore(
 
 @app.command()
 def judge(
-    jsonl_path: Path = typer.Argument(..., help="Prediction JSONL file to score with an LLM judge."),
+    jsonl_paths: list[Path] = typer.Argument(..., help="One or more prediction JSONL files to score."),
     model: Optional[Path] = typer.Option(None, "--model", help="Path to local judge GGUF model."),
     base_url: Optional[str] = typer.Option(None, "--base-url", help="External OpenAI-compatible judge server URL."),
+    judge_name: Optional[str] = typer.Option(None, "--judge-name", help="Explicit judge model name recorded in results."),
     adapter: str = typer.Option("qwen_nothink", "--adapter", help="Judge model prompt adapter."),
-    limit: Optional[int] = typer.Option(None, "--limit", help="Limit number of items to judge."),
+    ngl: Optional[int] = typer.Option(None, "--ngl", help="Override -ngl GPU layer count."),
+    threads: int = typer.Option(8, "--threads", help="CPU threads for llama-server."),
+    limit: Optional[int] = typer.Option(None, "--limit", help="Limit number of items to judge per file."),
+    max_per_track: Optional[int] = typer.Option(
+        None, "--max-per-track", help="Limit judged items per track per file."
+    ),
 ) -> None:
-    """Run optional MQM semantic adequacy & fluency scoring on an existing results JSONL."""
+    """Run MQM semantic adequacy & fluency scoring and record judge attribution."""
     if model is None and base_url is None:
         raise typer.BadParameter("Provide either --model or --base-url.")
-    with LlamaCppClient(model_path=model, base_url=base_url, adapter=adapter) as client:
-        stats = judge_predictions_file(jsonl_path, client=client, limit=limit)
-    console.print(f"[green]Judge scoring complete:[/green] {stats}")
+    resolved_name = judge_name or (model.stem if model else "external-judge")
+    with LlamaCppClient(
+        model_path=model,
+        base_url=base_url,
+        adapter=adapter,
+        ngl=ngl,
+        threads=threads,
+        ctx_size=2048,
+    ) as client:
+        for jp in jsonl_paths:
+            stats = judge_predictions_file(
+                jp,
+                client=client,
+                judge_model_name=resolved_name,
+                limit=limit,
+                max_per_track=max_per_track,
+            )
+            console.print(f"[green]Judge scoring complete ({resolved_name}):[/green] {stats}")
 
 
 @app.command()
@@ -230,7 +251,8 @@ def report(
     results: list[Path] = typer.Argument(..., help="Result JSONL files to compare."),
     out_md: Path = typer.Option(Path("results/report.md"), "--out-md", help="Output Markdown path."),
     out_json: Optional[Path] = typer.Option(Path("results/report.json"), "--out-json", help="Output JSON path."),
+    title: str = typer.Option("LangBench Translation Accuracy Report", "--title", help="Report title."),
 ) -> None:
     """Generate a comparative Markdown and JSON leaderboard report from result files."""
-    summaries = write_report(results, out_md=out_md, out_json=out_json)
+    summaries = write_report(results, out_md=out_md, out_json=out_json, title=title)
     console.print(f"[green]Wrote report for {len(summaries)} models -> {out_md}[/green]")

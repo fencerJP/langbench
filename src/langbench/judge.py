@@ -31,8 +31,8 @@ def build_judge_messages(
             "content": (
                 "You are an expert bilingual translation evaluator following MQM principles. "
                 "Rate translation accuracy (semantic adequacy and target-language fluency) from 0 to 100. "
-                "Respond strictly with valid JSON: "
-                '{"adequacy": <0-100>, "fluency": <0-100>, "overall": <0-100>, "notes": "<brief>"}'
+                "Respond strictly with compact JSON and no commentary: "
+                '{"adequacy": <0-100>, "fluency": <0-100>, "overall": <0-100>}'
             ),
         },
         {
@@ -103,22 +103,50 @@ def _clamp_score(val: Any) -> float | None:
 def judge_predictions_file(
     jsonl_path: Path,
     client: LlamaCppClient,
+    judge_model_name: str | None = None,
     limit: int | None = None,
+    max_per_track: int | None = None,
 ) -> dict[str, Any]:
     """Score existing prediction JSONL records using an OpenAI-compatible judge model."""
+    resolved_judge = judge_model_name or (client.model_path.stem if client.model_path else "external-judge")
     rows = [json.loads(l) for l in jsonl_path.read_text(encoding="utf-8").splitlines() if l.strip()]
     scores: list[float] = []
     evaluated = 0
+    skipped = 0
+    track_counts: dict[str, int] = {}
 
     for rec in rows:
         if limit is not None and evaluated >= limit:
             break
+        tr = rec.get("track", "detect_single")
+        if max_per_track is not None and track_counts.get(tr, 0) >= max_per_track:
+            continue
+        track_counts[tr] = track_counts.get(tr, 0) + 1
         src_iso = rec["source_iso"]
         src_text = rec["source_text"]
+        rec["judge_model"] = resolved_judge
         for tgt_iso, metrics in rec["per_target"].items():
+            existing = metrics.get("judge")
+            if (
+                isinstance(existing, dict)
+                and existing.get("judge_valid")
+                and existing.get("judge_model") == resolved_judge
+                and existing.get("overall") is not None
+            ):
+                scores.append(float(existing["overall"]))
+                skipped += 1
+                continue
+
             hyp = metrics.get("hypothesis", "")
             if not hyp:
-                metrics["judge"] = {"judge_valid": True, "adequacy": 0.0, "fluency": 0.0, "overall": 0.0, "notes": "empty"}
+                metrics["judge"] = {
+                    "judge_model": resolved_judge,
+                    "judge_valid": True,
+                    "adequacy": 0.0,
+                    "fluency": 0.0,
+                    "overall": 0.0,
+                    "notes": "empty",
+                }
                 scores.append(0.0)
                 continue
             msgs = build_judge_messages(
@@ -128,8 +156,9 @@ def judge_predictions_file(
                 reference=metrics["reference"],
                 hypothesis=hyp,
             )
-            gen = client.chat(msgs, max_tokens=256, temperature=0.0)
+            gen = client.chat(msgs, max_tokens=64, temperature=0.0)
             parsed = parse_judge_response(gen.text)
+            parsed["judge_model"] = resolved_judge
             metrics["judge"] = parsed
             if parsed["overall"] is not None:
                 scores.append(float(parsed["overall"]))
@@ -140,4 +169,10 @@ def judge_predictions_file(
         for rec in rows:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     tmp_path.replace(jsonl_path)
-    return {"records_judged": evaluated, "mean_judge_overall": round(mean_or_zero(scores), 2)}
+    return {
+        "file": str(jsonl_path),
+        "judge_model": resolved_judge,
+        "records_judged": evaluated,
+        "targets_skipped_cached": skipped,
+        "mean_judge_overall": round(mean_or_zero(scores), 2),
+    }

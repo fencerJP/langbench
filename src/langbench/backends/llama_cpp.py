@@ -160,7 +160,7 @@ class LlamaCppClient:
             cmd.extend(["-ot", ov])
 
         if self.adapter == "qwen_nothink":
-            cmd.extend(["--chat-template-kwargs", json.dumps({"enable_thinking": False})])
+            cmd.extend(["--reasoning", "off", "--reasoning-budget", "0"])
 
         env = os.environ.copy()
         existing_ld = env.get("LD_LIBRARY_PATH", "")

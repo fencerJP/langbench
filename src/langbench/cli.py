@@ -217,11 +217,14 @@ def judge(
     model: Optional[Path] = typer.Option(None, "--model", help="Path to local judge GGUF model."),
     base_url: Optional[str] = typer.Option(None, "--base-url", help="External OpenAI-compatible judge server URL."),
     api_key_file: Optional[Path] = typer.Option(None, "--api-key-file", help="Path to Bearer API key file."),
-    remote_model: Optional[str] = typer.Option(None, "--remote-model", help="Model ID for remote API (e.g. OpenRouter)."),
+    remote_model: Optional[str] = typer.Option(
+        None, "--remote-model", help="Model ID for remote API (defaults to google/gemini-4-hydrogen with --api-key-file)."
+    ),
     judge_name: Optional[str] = typer.Option(None, "--judge-name", help="Explicit judge model name recorded in results."),
     adapter: str = typer.Option("qwen_nothink", "--adapter", help="Judge model prompt adapter."),
     ngl: Optional[int] = typer.Option(None, "--ngl", help="Override -ngl GPU layer count."),
     threads: int = typer.Option(8, "--threads", help="CPU threads for llama-server."),
+    concurrency: int = typer.Option(1, "--concurrency", help="Concurrent judge API requests (use 8 for OpenRouter)."),
     limit: Optional[int] = typer.Option(None, "--limit", help="Limit number of items to judge per file."),
     max_per_track: Optional[int] = typer.Option(
         None, "--max-per-track", help="Limit judged items per track per file."
@@ -231,7 +234,10 @@ def judge(
     if model is None and base_url is None:
         raise typer.BadParameter("Provide either --model or --base-url.")
     api_key = api_key_file.read_text(encoding="utf-8").strip() if api_key_file else None
-    resolved_name = judge_name or remote_model or (model.stem if model else "external-judge")
+    effective_remote_model = remote_model or ("google/gemini-4-hydrogen" if api_key_file else None)
+    resolved_name = judge_name or (
+        f"{effective_remote_model} (OpenRouter)" if effective_remote_model else (model.stem if model else "external-judge")
+    )
     with LlamaCppClient(
         model_path=model,
         base_url=base_url,
@@ -240,7 +246,7 @@ def judge(
         threads=threads,
         ctx_size=2048,
         api_key=api_key,
-        remote_model=remote_model,
+        remote_model=effective_remote_model,
     ) as client:
         for jp in jsonl_paths:
             stats = judge_predictions_file(
@@ -249,6 +255,7 @@ def judge(
                 judge_model_name=resolved_name,
                 limit=limit,
                 max_per_track=max_per_track,
+                concurrency=concurrency,
             )
             console.print(f"[green]Judge scoring complete ({resolved_name}):[/green] {stats}")
 

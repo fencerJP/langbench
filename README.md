@@ -26,12 +26,16 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 3. Run benchmark on a local GGUF model (tiers: smoke, fast, full — all include Tracks 1, 2, and 3)
 .venv/bin/langbench run --tier smoke --model /opt/models/Hy-MT3-7B/Hy-MT3-7B-Q4_K_M.gguf
 
-# 4. Score semantic accuracy with OpenRouter or a local Judge Model (MQM 0-100)
+# 4. Score semantic accuracy with google/gemini-4-hydrogen (or a local Judge Model)
 .venv/bin/langbench judge results/smoke_*.jsonl \
   --base-url https://openrouter.ai/api/v1 \
   --api-key-file .secret/.openrouter-key \
-  --remote-model openai/gpt-4.1-mini \
-  --judge-name "openai/gpt-4.1-mini (OpenRouter)"
+  --remote-model google/gemini-4-hydrogen \
+  --judge-name "google/gemini-4-hydrogen (OpenRouter)" \
+  --concurrency 8
+
+# Or run the full unattended 5-model benchmark (910 prompts / 1,190 targets each)
+./scripts/run_full_benchmark.sh
 
 # 5. Generate comparative report with 100% prompt parity, Final Overall Score & Judge Attribution
 .venv/bin/langbench report results/smoke_*.jsonl --out-md results/smoke_report.md

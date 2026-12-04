@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0] - 2026-12-04
+### Added
+- Anchored MQM judge rubric (`100` exact, `85` minor flaw, `70` noticeable flaw, `50` major distortion, `<30` wrong language) in `src/langbench/judge.py`.
+- Concurrent OpenRouter judging (`--concurrency`) with exponential-backoff retries and periodic atomic checkpointing; defaulted remote judge to `google/gemini-4-hydrogen`.
+- Full GPU offload tuning (`reserve_mib=1500`) for 7B–8B models and transient retry handling in `LlamaCppClient.chat()`.
+- Unattended full 5-model runner script (`scripts/run_full_benchmark.sh`).
+
 ## [0.3.0] - 2026-12-04
 ### Added
 - Integrated `hard_challenge` as **Track 3** inside every manifest (`smoke`, `fast`, `full`) alongside Track 1 (`detect_single`) and Track 2 (`detect_multi`).

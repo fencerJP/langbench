@@ -56,15 +56,15 @@ def query_free_vram_mib(
     return None
 
 
-def pick_safe_ngl(model_path: Path, reserve_mib: int = 2000) -> tuple[int, list[str], int | None]:
+def pick_safe_ngl(model_path: Path, reserve_mib: int = 1500) -> tuple[int, list[str], int | None]:
     """Select safe -ngl and tensor overrides based on model size, MoE structure, and free VRAM."""
     free_mib = query_free_vram_mib()
     size_mib = model_path.stat().st_size // (1024 * 1024)
     if free_mib is None:
         return 0, [], None
 
-    # Full offload when model + KV/compute buffer (~1000 MiB) + reserve headroom fit comfortably.
-    if free_mib >= (size_mib + 1000 + reserve_mib):
+    # Full offload when model + KV/compute buffer (~600 MiB at ctx 2048) + reserve headroom fit.
+    if free_mib >= (size_mib + 600 + reserve_mib):
         return 99, [], free_mib
 
     # MoE hybrid offload: keep attention/shared tensors on GPU, experts on CPU.
@@ -147,7 +147,11 @@ class LlamaCppClient:
         headers: dict[str, str] = {}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
-        self._http = httpx.Client(timeout=self.request_timeout_s, headers=headers)
+        self._http = httpx.Client(
+            timeout=self.request_timeout_s,
+            headers=headers,
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        )
         if self.base_url is not None:
             # Skip local /health probe for remote OpenAI-compatible APIs like OpenRouter.
             if self.base_url.startswith("http://127.0.0.1") or self.base_url.startswith("http://localhost"):
@@ -273,13 +277,30 @@ class LlamaCppClient:
             "max_tokens": max_tokens,
             "stream": False,
         }
+        if "openrouter.ai" in self.base_url:
+            # Avoid depleted BYOK Google AI Studio keys by routing via OpenRouter providers.
+            payload["provider"] = {"ignore": ["Google AI Studio"]}
+            low_rm = (self.remote_model or "").lower()
+            if "gemini-4" in low_rm or "hydrogen" in low_rm:
+                payload["reasoning"] = {"effort": "minimal"}
+                payload["response_format"] = {"type": "json_object"}
+                payload["max_tokens"] = max(max_tokens, 1536)
         chat_url = (
             f"{self.base_url}/chat/completions"
             if self.base_url.endswith("/v1")
             else f"{self.base_url}/v1/chat/completions"
         )
         t0 = time.perf_counter()
-        resp = self._http.post(chat_url, json=payload)
+        resp = None
+        for attempt in range(2):
+            try:
+                resp = self._http.post(chat_url, json=payload)
+                break
+            except (httpx.TimeoutException, httpx.ConnectError):
+                if attempt == 1:
+                    raise
+                time.sleep(2.0)
+        assert resp is not None
         elapsed = time.perf_counter() - t0
         resp.raise_for_status()
         data = resp.json()

@@ -1,19 +1,25 @@
 """Unit tests for prompt adapters and Track 1 / Track 2 response parsers."""
 
 from langbench.prompts import (
+    build_confucius_simul_messages,
     build_track1_messages,
     build_track2_messages,
+    clean_simul_chunk,
     detect_adapter_name,
     parse_track1_response,
     parse_track2_response,
+    split_streaming_chunks,
 )
 
 
 def test_detect_adapter_name() -> None:
     assert detect_adapter_name("Qwen3.8-27B-Cold-Fusion-Q8_0.gguf") == "qwen_nothink"
+    assert detect_adapter_name("Index-Translate-9B.IQ4_XS.gguf") == "qwen_nothink"
+    assert detect_adapter_name("Confucius4-T3PO-Q5_K_M.gguf") == "confucius_simul"
     assert detect_adapter_name("plamo-3-translate-8b-Q4_K_M.gguf") == "plamo3"
     assert detect_adapter_name("translategemma-27b-it-Q4_K_S.gguf") == "translategemma"
     assert detect_adapter_name("Hy-MT3-7B-Q4_K_M.gguf") == "default"
+    assert detect_adapter_name("MiniTranslator-2B-Q4_K_M.gguf") == "default"
 
 
 def test_plamo3_track1_prompt_omits_source_lang() -> None:
@@ -62,3 +68,20 @@ def test_parse_track2_rejects_echoed_schema_placeholders() -> None:
     parsed = parse_track2_response(raw, ["fr", "vi", "ja"])
     assert parsed.json_valid is False
     assert parsed.translations == {}
+
+
+def test_confucius_streaming_helpers() -> None:
+    chunks_en = split_streaming_chunks("One two three four five six", num_chunks=3)
+    assert len(chunks_en) == 3
+    assert "".join(chunks_en) == "One two three four five six"
+
+    chunks_ja = split_streaming_chunks("東京駅は日本で最も忙しい駅の一つです。", num_chunks=3)
+    assert len(chunks_ja) == 3
+    assert "".join(chunks_ja) == "東京駅は日本で最も忙しい駅の一つです。"
+
+    assert clean_simul_chunk("<WAIT>") == ""
+    assert clean_simul_chunk("[WAIT] Hola mundo") == "Hola mundo"
+
+    msgs = build_confucius_simul_messages("es", [("東京", "Tokio")], "駅です。", is_final=True)
+    assert "<STREAMING_HISTORY>\n東京|Tokio" in msgs[1]["content"]
+    assert "<CURRENT_INPUT>\n駅です。" in msgs[1]["content"]

@@ -20,7 +20,9 @@ def detect_adapter_name(model_name_or_path: str) -> str:
         return "plamo3"
     if "translategemma" in low:
         return "translategemma"
-    if "qwen" in low:
+    if "confucius" in low:
+        return "confucius_simul"
+    if "qwen" in low or "index-translate" in low:
         return "qwen_nothink"
     return "default"
 
@@ -118,6 +120,78 @@ def build_track2_messages(
             ),
         },
         {"role": "user", "content": user_prompt},
+    ]
+
+
+_SIMUL_CONTROL_RE = re.compile(r"(?:<\|?(?:WAIT|READ|WRITE)\|?>|\[(?:WAIT|READ|WRITE)\])", flags=re.IGNORECASE)
+
+
+def split_streaming_chunks(text: str, num_chunks: int = 3) -> list[str]:
+    """Split source text into streaming chunks on word (whitespace) or character (CJK) boundaries."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return []
+    if num_chunks <= 1 or len(cleaned) < 12:
+        return [cleaned]
+
+    # Whitespace-delimited text: split on word boundaries preserving spaces.
+    tokens = re.findall(r"\S+\s*", cleaned)
+    if len(tokens) >= num_chunks:
+        size = max(1, len(tokens) // num_chunks)
+        chunks: list[str] = []
+        for i in range(num_chunks):
+            start = i * size
+            part = "".join(tokens[start:] if i == num_chunks - 1 else tokens[start : start + size])
+            if part:
+                chunks.append(part)
+        return chunks
+
+    # Unsegmented CJK / Thai / etc.: split evenly by character count.
+    step = max(1, len(cleaned) // num_chunks)
+    chunks = []
+    for i in range(num_chunks):
+        start = i * step
+        part = cleaned[start:] if i == num_chunks - 1 else cleaned[start : start + step]
+        if part:
+            chunks.append(part)
+    return chunks
+
+
+def clean_simul_chunk(text: str) -> str:
+    """Strip simultaneous-translation control markers like <WAIT>, [WAIT], or <READ>."""
+    cleaned = strip_thinking_and_fences(text)
+    cleaned = _SIMUL_CONTROL_RE.sub("", cleaned).strip()
+    if cleaned.upper() in {"WAIT", "READ", "NONE", "NULL"}:
+        return ""
+    return cleaned
+
+
+def build_confucius_simul_messages(
+    target_iso: str,
+    history_pairs: list[tuple[str, str]],
+    current_input: str,
+    is_final: bool = False,
+) -> list[dict[str, str]]:
+    """Build Confucius4-T3PO <STREAMING_HISTORY> / <CURRENT_INPUT> prompt."""
+    target = LANG_BY_ISO[target_iso]
+    hist_str = "§".join(f"{src}|{tgt}" for src, tgt in history_pairs)
+    end_hint = (
+        " The input stream has ended; output the remaining translation now."
+        if is_final
+        else " Output nothing if the context is ambiguous; otherwise output only the next natural translation segment."
+    )
+    return [
+        {"role": "system", "content": "You are a professional simultaneous translation assistant."},
+        {
+            "role": "user",
+            "content": (
+                f"Automatically detect the source language and simultaneously translate into {target.name} ({target.iso}).\n"
+                "The committed source-target pairs are in <STREAMING_HISTORY>, and the latest uncommitted "
+                f"source buffer is in <CURRENT_INPUT>.{end_hint}\n\n"
+                f"<STREAMING_HISTORY>\n{hist_str}\n\n"
+                f"<CURRENT_INPUT>\n{current_input}"
+            ),
+        },
     ]
 
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0] - 2026-12-04
+### Added
+- `confucius_simul` adapter and streaming `<STREAMING_HISTORY>` / `<CURRENT_INPUT>` `WAIT`/`WRITE` execution loop in `src/langbench/runner.py` for `Confucius4-T3PO`.
+- `index-translate` auto-detection (`qwen_nothink`) and support for `MiniTranslator-2B`, `Hy-MT2-7B`, and `Hy-MT2-30B-A3B`.
+- Updated `scripts/run_full_benchmark.sh` to benchmark all 10 models on the `full` tier (`910` prompts / `1,190` targets each).
+
 ## [0.4.0] - 2026-12-04
 ### Added
 - Anchored MQM judge rubric (`100` exact, `85` minor flaw, `70` noticeable flaw, `50` major distortion, `<30` wrong language) in `src/langbench/judge.py`.

@@ -11,8 +11,13 @@ JUDGE_NAME="google/gemini-4-hydrogen (OpenRouter)"
 CONCURRENCY=8
 
 declare -a MODELS=(
+  "MiniTranslator-2B|/mnt/Scratch/model_testing/MiniTranslator-2B/MiniTranslator-2B-Q4_K_M.gguf"
   "plamo-3-translate-8B|/opt/models/plamo-3-translate-8B/plamo-3-translate-8b-Q4_K_M.gguf"
+  "Hy-MT2-7B|/mnt/Scratch/model_testing/Hy-MT2-7B/Hy-MT2-7B-Q4_K_M.gguf"
   "Hy-MT3-7B|/opt/models/Hy-MT3-7B/Hy-MT3-7B-Q4_K_M.gguf"
+  "Index-Translate-9B|/mnt/Scratch/model_testing/Index-Translate-9B/Index-Translate-9B.IQ4_XS.gguf"
+  "Confucius4-T3PO|/mnt/Scratch/model_testing/Confucious4-T3P0/Confucius4-T3PO-Q5_K_M.gguf"
+  "Hy-MT2-30B-A3B|/mnt/Scratch/model_testing/Hy-MT2-30B-A3B/Hy-MT2-30B-A3B-Q4_K_M.gguf"
   "Hy-MT3-30B-A3B|/opt/models/Hy-MT3-30B-A3B/Hy-MT3-30B-A3B-Q4_K_M.gguf"
   "translategemma-27B|/opt/models/translategemma-27B/translategemma-27b-it-Q4_K_S.gguf"
   "Qwen3.8-27B-Cold-Fusion|/mnt/Scratch/model_testing/Qwen3.8-27B-Cold-Fusion/Qwen3.8-27B-Cold-Fusion-Q8_0.gguf"
@@ -44,7 +49,7 @@ for entry in "${MODELS[@]}"; do
   .venv/bin/langbench report results/full_*.jsonl \
     --out-md results/full_report.md \
     --out-json results/full_report.json \
-    --title "LangBench Full 3-Track Translation Accuracy Report"
+    --title "LangBench 10-Model Full 3-Track Translation Accuracy Report"
 done
 
-echo "[$(date -Is)] === ALL 5 MODELS COMPLETE ==="
+echo "[$(date -Is)] === ALL 10 MODELS COMPLETE ==="

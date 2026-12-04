@@ -17,11 +17,14 @@ from langbench.metrics import (
     sentence_chrf_pp,
 )
 from langbench.prompts import (
+    build_confucius_simul_messages,
     build_track1_messages,
     build_track2_messages,
+    clean_simul_chunk,
     detect_adapter_name,
     parse_track1_response,
     parse_track2_response,
+    split_streaming_chunks,
 )
 
 
@@ -106,6 +109,66 @@ def score_from_raw(
     }
 
 
+def _run_confucius_streaming(
+    client: LlamaCppClient,
+    src_text: str,
+    target_iso: str,
+    max_tokens: int,
+) -> tuple[str, float, int | None, int | None]:
+    """Run Confucius4-T3PO simultaneous <STREAMING_HISTORY>/<CURRENT_INPUT> chunk loop."""
+    chunks = split_streaming_chunks(src_text, num_chunks=3)
+    history_pairs: list[tuple[str, str]] = []
+    outputs: list[str] = []
+    buf = ""
+    total_latency = 0.0
+    total_prompt = 0
+    total_comp = 0
+    saw_tokens = False
+
+    for idx, chunk in enumerate(chunks):
+        buf += chunk
+        is_final = idx == len(chunks) - 1
+        msgs = build_confucius_simul_messages(
+            target_iso=target_iso,
+            history_pairs=history_pairs,
+            current_input=buf,
+            is_final=is_final,
+        )
+        gen = client.chat(msgs, max_tokens=max_tokens, temperature=0.0)
+        total_latency += gen.latency_s
+        if gen.prompt_tokens is not None and gen.completion_tokens is not None:
+            saw_tokens = True
+            total_prompt += gen.prompt_tokens
+            total_comp += gen.completion_tokens
+
+        seg = clean_simul_chunk(gen.text)
+        if seg:
+            history_pairs.append((buf, seg))
+            outputs.append(seg)
+            buf = ""
+
+    # If the streaming buffer ended uncommitted (e.g. WAIT on final chunk), run one direct fallback.
+    if not outputs:
+        msgs = build_track1_messages(src_text, target_iso, adapter="default")
+        gen = client.chat(msgs, max_tokens=max_tokens, temperature=0.0)
+        total_latency += gen.latency_s
+        if gen.prompt_tokens is not None and gen.completion_tokens is not None:
+            saw_tokens = True
+            total_prompt += gen.prompt_tokens
+            total_comp += gen.completion_tokens
+        seg = clean_simul_chunk(gen.text)
+        if seg:
+            outputs.append(seg)
+
+    combined = " ".join(outputs).strip()
+    return (
+        combined,
+        total_latency,
+        total_prompt if saw_tokens else None,
+        total_comp if saw_tokens else None,
+    )
+
+
 def evaluate_item(
     item: dict[str, Any],
     client: LlamaCppClient,
@@ -121,15 +184,34 @@ def evaluate_item(
     target_isos: list[str] = item["target_isos"]
     refs: dict[str, str] = item["references"]
 
-    if track in {"detect_single", "hard_challenge"}:
+    if track in {"detect_single", "hard_challenge"} and adapter == "confucius_simul":
+        raw_text, latency_s, p_toks, c_toks = _run_confucius_streaming(
+            client=client,
+            src_text=src_text,
+            target_iso=target_isos[0],
+            max_tokens=max_tokens_t1,
+        )
+    elif track in {"detect_single", "hard_challenge"}:
         messages = build_track1_messages(src_text, target_isos[0], adapter=adapter)
         gen = client.chat(messages, max_tokens=max_tokens_t1, temperature=0.0)
+        raw_text, latency_s, p_toks, c_toks = (
+            gen.text,
+            gen.latency_s,
+            gen.prompt_tokens,
+            gen.completion_tokens,
+        )
     else:
         messages = build_track2_messages(src_text, target_isos, adapter=adapter)
         gen = client.chat(messages, max_tokens=max_tokens_t2, temperature=0.0)
+        raw_text, latency_s, p_toks, c_toks = (
+            gen.text,
+            gen.latency_s,
+            gen.prompt_tokens,
+            gen.completion_tokens,
+        )
 
     scored = score_from_raw(
-        raw_response=gen.text,
+        raw_response=raw_text,
         track=track,
         src_iso=src_iso,
         src_text=src_text,
@@ -149,10 +231,10 @@ def evaluate_item(
         "source_iso": src_iso,
         "target_isos": target_isos,
         "source_text": src_text,
-        "raw_response": gen.text,
-        "latency_s": round(gen.latency_s, 4),
-        "prompt_tokens": gen.prompt_tokens,
-        "completion_tokens": gen.completion_tokens,
+        "raw_response": raw_text,
+        "latency_s": round(latency_s, 4),
+        "prompt_tokens": p_toks,
+        "completion_tokens": c_toks,
         **scored,
     }
 

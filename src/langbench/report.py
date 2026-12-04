@@ -296,19 +296,19 @@ def generate_markdown_report(
     lines.append(f"- **Scoring Mode(s)**: {', '.join(f'`{m}`' for m in modes)}")
     if has_t3:
         lines.append(
-            "- **Final Overall Score (`0–100`)**: `0.35 * Track1_Score + 0.35 * Track2_Score + 0.30 * Track3_Score - 0.50 * Mean_EN_Leak_Pct`"
+            "- **Final Overall Score (`0–100`)**: `0.35 * T1 (Single) + 0.35 * T2 (Multi) + 0.30 * T3 (Hard) - 0.50 * Mean_EN_Leak_Pct`"
         )
     else:
         lines.append(
-            "- **Final Overall Score (`0–100`)**: `0.50 * Track1_Score + 0.50 * Track2_Score - 0.50 * Mean_EN_Leak_Pct`"
+            "- **Final Overall Score (`0–100`)**: `0.50 * T1 (Single) + 0.50 * T2 (Multi) - 0.50 * Mean_EN_Leak_Pct`"
         )
     lines.append(
-        "  - *Hybrid (`hybrid_judge_lexical`)*: `Track1/Track3 = 0.55*Judge + 0.35*chrF++ + 0.10*Compliance`; "
-        "`Track2 = 0.50*Judge + 0.30*chrF++ + 0.10*Source_LID + 0.10*Compliance`"
+        "  - *Hybrid (`hybrid_judge_lexical`)*: `T1 (Single)/T3 (Hard) = 0.55*Judge + 0.35*chrF++ + 0.10*Compliance`; "
+        "`T2 (Multi) = 0.50*Judge + 0.30*chrF++ + 0.10*Source_LID + 0.10*Compliance`"
     )
     lines.append(
-        "  - *Lexical-only (`lexical_only`)*: `Track1/Track3 = 0.80*chrF++ + 0.20*Compliance`; "
-        "`Track2 = 0.70*chrF++ + 0.15*Source_LID + 0.15*Compliance`"
+        "  - *Lexical-only (`lexical_only`)*: `T1 (Single)/T3 (Hard) = 0.80*chrF++ + 0.20*Compliance`; "
+        "`T2 (Multi) = 0.70*chrF++ + 0.15*Source_LID + 0.15*Compliance`"
     )
     if any("qwen" in j.lower() for j in all_judges) and any("qwen" in s["model"].lower() for s in summaries):
         lines.append(
@@ -316,10 +316,26 @@ def generate_markdown_report(
         )
     lines.append("")
 
+    lines.append("## Metrics Glossary")
+    lines.append("")
+    lines.append(
+        "- **Judge MQM (`0–100`)**: Reference-guided semantic adequacy and fluency score assigned by the Judge LLM using anchored Multidimensional Quality Metrics (MQM) criteria (`100` = exact semantic/stylistic match; `85` = minor nuance/stylistic flaw; `70` = noticeable accuracy, register, or omission flaw; `50` = major distortion or missing clause; `<30` = wrong language or unintelligible)."
+    )
+    lines.append(
+        "- **chrF++ (`0–100`)**: Character and word n-gram F-score (`sacrebleu`, `word_order=2`) comparing the translation against the human reference. Unlike BLEU, it requires no language-specific word tokenizer and scores CJK, Hangul, Devanagari, Arabic, Cyrillic, and Latin scripts uniformly."
+    )
+    lines.append(
+        "- **Source LID Acc (`%`)**: Percentage of `T2 (Multi)` prompts where the model correctly detected and reported the unspecified source language's ISO code in `detected_language`."
+    )
+    lines.append(
+        "- **EN Leak (`%`)**: Percentage of non-English-to-non-English target translations where the model erroneously outputted English instead of the requested target language (penalized in the Final Overall Score)."
+    )
+    lines.append("")
+
     lines.append("## Overall Translation Accuracy Summary")
     lines.append("")
     lines.append(
-        "| Model | Final Overall Score | Judge Model | Prompts / Targets | T1 Score | T2 Score | T3 (Hard) Score | Judge MQM (T1 / T2 / T3) | chrF++ (T1 / T2 / T3) | Source LID Acc | EN Leak |"
+        "| Model | Final Overall Score | Judge Model | Prompts / Targets | T1 (Single) | T2 (Multi) | T3 (Hard) | Judge MQM (T1 / T2 / T3) | chrF++ (T1 / T2 / T3) | Source LID Acc | EN Leak |"
     )
     lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for s in sorted(summaries, key=lambda x: x["final_overall_score"], reverse=True):
@@ -343,9 +359,9 @@ def generate_markdown_report(
             f"{t2['source_lid_pct']:.1f}% | {mean_leak:.1f}% |"
         )
 
-    lines.extend(["", "## Track 1: Auto-Detect Source -> Single Target (Low/Medium)", ""])
+    lines.extend(["", "## T1 (Single): Auto-Detect Source -> Single Target (Low/Medium)", ""])
     lines.append(
-        "| Model | Adapter | Samples | T1 Score | Judge MQM | chrF++ (All) | chrF++ (Non-EN->Non-EN) | Macro BLEU | Target Compliance | Mean Latency |"
+        "| Model | Template | Samples | T1 (Single) | Judge MQM | chrF++ (All) | chrF++ (Non-EN->Non-EN) | Macro BLEU | Target Compliance | Mean Latency |"
     )
     lines.append("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for s in sorted(summaries, key=lambda x: x["track1_score"], reverse=True):
@@ -358,9 +374,9 @@ def generate_markdown_report(
             f"{t1['target_compliance_pct']:.1f}% | {s['mean_latency_s']:.2f}s |"
         )
 
-    lines.extend(["", "## Track 2: Auto-Detect Source -> 3 Targets in Single Prompt (JSON)", ""])
+    lines.extend(["", "## T2 (Multi): Auto-Detect Source -> 3 Targets in Single Prompt (JSON)", ""])
     lines.append(
-        "| Model | Samples | T2 Score | Judge MQM | JSON Valid | Source LID Acc | chrF++ (All) | chrF++ (Non-EN->Non-EN) | Target Compliance | Targets/s |"
+        "| Model | Samples | T2 (Multi) | Judge MQM | JSON Valid | Source LID Acc | chrF++ (All) | chrF++ (Non-EN->Non-EN) | Target Compliance | Targets/s |"
     )
     lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for s in sorted(summaries, key=lambda x: x["track2_score"], reverse=True):
@@ -375,9 +391,9 @@ def generate_markdown_report(
         )
 
     if has_t3:
-        lines.extend(["", "## Track 3: Hard Challenge (Slang, Technical Jargon, Complex Syntax)", ""])
+        lines.extend(["", "## T3 (Hard): Slang, Technical Jargon, Complex Syntax", ""])
         lines.append(
-            "| Model | Samples | T3 Score | Judge MQM | chrF++ (All) | chrF++ (Non-EN->Non-EN) | Macro BLEU | Target Compliance |"
+            "| Model | Samples | T3 (Hard) | Judge MQM | chrF++ (All) | chrF++ (Non-EN->Non-EN) | Macro BLEU | Target Compliance |"
         )
         lines.append("|---|---:|---:|---:|---:|---:|---:|---:|")
         for s in sorted(summaries, key=lambda x: x.get("track3_score", 0.0), reverse=True):

@@ -21,7 +21,12 @@ from langbench.dataset_builder import (
 from langbench.download import DEFAULT_DATABANK_DIR, download_all
 from langbench.judge import judge_predictions_file
 from langbench.languages import ALL_ISOS
-from langbench.prompts import build_track1_messages, detect_adapter_name, parse_track1_response
+from langbench.prompts import (
+    PROMPT_TEMPLATES,
+    build_track1_messages,
+    detect_adapter_name,
+    parse_track1_response,
+)
 from langbench.report import summarize_model, write_report
 from langbench.runner import rescore_predictions, run_benchmark
 
@@ -155,19 +160,49 @@ def fill_gaps(
     console.print(f"[green]Consensus complete:[/green] {stats}")
 
 
+@app.command("list-templates")
+def list_templates() -> None:
+    """List available prompt templates, aliases, thinking defaults, and supported models."""
+    table = Table(title="Available Prompt Templates")
+    table.add_column("Template (--template)")
+    table.add_column("Aliases")
+    table.add_column("Thinking Off Default")
+    table.add_column("System Role")
+    table.add_column("Example Models")
+    for spec in PROMPT_TEMPLATES.values():
+        table.add_row(
+            spec.name,
+            ", ".join(spec.aliases),
+            "yes" if spec.disable_thinking_default else "no",
+            "yes" if spec.uses_system_role else "no",
+            spec.example_models,
+        )
+    console.print(table)
+
+
 @app.command()
 def run(
     tier: str = typer.Option("smoke", "--tier", help="Manifest tier: smoke, fast, or full."),
     model: Optional[Path] = typer.Option(None, "--model", help="Path to local GGUF model."),
     base_url: Optional[str] = typer.Option(None, "--base-url", help="External OpenAI-compatible server URL."),
     name: Optional[str] = typer.Option(None, "--name", help="Model label in reports."),
-    adapter: Optional[str] = typer.Option(None, "--adapter", help="Prompt adapter override."),
+    template: Optional[str] = typer.Option(
+        None, "--template", "--adapter", help="Prompt template name or alias (see list-templates)."
+    ),
+    disable_thinking: Optional[bool] = typer.Option(
+        None,
+        "--disable-thinking/--enable-thinking",
+        help="Override --reasoning off / --reasoning-budget 0 on llama-server.",
+    ),
+    no_system_prompt: bool = typer.Option(
+        False, "--no-system-prompt", help="Flatten system instructions into the user turn."
+    ),
     ngl: Optional[int] = typer.Option(None, "--ngl", help="Override -ngl GPU layer count."),
     threads: int = typer.Option(8, "--threads", help="CPU threads for llama-server."),
     ctx_size: int = typer.Option(4096, "--ctx-size", help="Context size for llama-server."),
     limit: Optional[int] = typer.Option(None, "--limit", help="Limit total manifest prompts."),
     max_per_track: Optional[int] = typer.Option(
-        None, "--max-per-track", help="Limit prompts per track (balanced Track 1 + Track 2 slice)."
+        None, "--max-per-track", help="Limit prompts per track (balanced T1/T2/T3 slice)."
     ),
     out: Optional[Path] = typer.Option(None, "--out", help="Output JSONL path."),
     manifest_dir: Path = typer.Option(DEFAULT_MANIFEST_DIR, "--manifest-dir", help="Manifest directory."),
@@ -188,12 +223,14 @@ def run(
         model_path=model,
         base_url=base_url,
         model_label=model_label,
-        adapter=adapter,
+        adapter=template,
         ngl=ngl,
         ctx_size=ctx_size,
         threads=threads,
         limit=limit,
         max_per_track=max_per_track,
+        disable_thinking=disable_thinking,
+        no_system_prompt=no_system_prompt,
     )
     summary = summarize_model(records)
     console.print(f"[bold green]Finished {model_label}[/bold green] -> {out_jsonl}")

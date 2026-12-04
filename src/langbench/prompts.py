@@ -1,30 +1,114 @@
-"""Prompt builders, model adapters, and response parsers for LangBench."""
+"""Prompt template registry, model auto-detection, builders, and response parsers."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import json
 import re
-from dataclasses import dataclass
 from typing import Any
 
 from langbench.languages import LANG_BY_ISO, LanguageSpec, normalize_lang_code
 
 _THINK_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", flags=re.DOTALL | re.IGNORECASE)
+_SIMUL_CONTROL_RE = re.compile(
+    r"(?:<\|?(?:WAIT|READ|WRITE)\|?>|\[(?:WAIT|READ|WRITE)\])", flags=re.IGNORECASE
+)
+
+
+@dataclass(frozen=True)
+class TemplateSpec:
+    """Descriptor for a named prompt/inference template pattern."""
+
+    name: str
+    aliases: tuple[str, ...]
+    disable_thinking_default: bool
+    uses_system_role: bool
+    description: str
+    example_models: str
+
+
+PROMPT_TEMPLATES: dict[str, TemplateSpec] = {
+    "standard_chat": TemplateSpec(
+        name="standard_chat",
+        aliases=("default",),
+        disable_thinking_default=False,
+        uses_system_role=True,
+        description="System + User chat completions prompt with zero source-language hints.",
+        example_models="Hy-MT2-7B, Hy-MT3-7B, Hy-MT2-30B-A3B, Hy-MT3-30B-A3B",
+    ),
+    "standard_nothink": TemplateSpec(
+        name="standard_nothink",
+        aliases=("qwen_nothink",),
+        disable_thinking_default=True,
+        uses_system_role=True,
+        description="System + User chat prompt with server reasoning disabled (--reasoning off).",
+        example_models="Qwen3.8-27B-Cold-Fusion, Index-Translate-9B",
+    ),
+    "direct_user_nothink": TemplateSpec(
+        name="direct_user_nothink",
+        aliases=("minitranslator",),
+        disable_thinking_default=True,
+        uses_system_role=False,
+        description="User-only direct translation prompt (full language name) + reasoning disabled.",
+        example_models="MiniTranslator-2B",
+    ),
+    "gemma_raw": TemplateSpec(
+        name="gemma_raw",
+        aliases=("translategemma",),
+        disable_thinking_default=False,
+        uses_system_role=False,
+        description="Direct Gemma3 <start_of_turn>user/model /completion formatting.",
+        example_models="translategemma-27B",
+    ),
+    "pfml_header": TemplateSpec(
+        name="pfml_header",
+        aliases=("plamo3",),
+        disable_thinking_default=False,
+        uses_system_role=True,
+        description="PFML3 [plamo-translate] target_lang=<code> system header omitting source_lang.",
+        example_models="plamo-3-translate-8B",
+    ),
+    "simul_streaming": TemplateSpec(
+        name="simul_streaming",
+        aliases=("confucius_simul",),
+        disable_thinking_default=False,
+        uses_system_role=True,
+        description="Interleaved <STREAMING_HISTORY> / <CURRENT_INPUT> WAIT/WRITE streaming loop.",
+        example_models="Confucius4-T3PO",
+    ),
+}
+
+_TEMPLATE_ALIAS_MAP: dict[str, str] = {}
+for _name, _spec in PROMPT_TEMPLATES.items():
+    _TEMPLATE_ALIAS_MAP[_name.lower()] = _name
+    for _alias in _spec.aliases:
+        _TEMPLATE_ALIAS_MAP[_alias.lower()] = _name
+
+
+def resolve_template_name(name_or_alias: str) -> str:
+    """Resolve a canonical template name or legacy alias, raising ValueError if unknown."""
+    key = (name_or_alias or "").strip().lower()
+    if key in _TEMPLATE_ALIAS_MAP:
+        return _TEMPLATE_ALIAS_MAP[key]
+    valid = ", ".join(PROMPT_TEMPLATES.keys())
+    raise ValueError(f"Unknown prompt template '{name_or_alias}'. Valid templates: {valid}")
 
 
 def detect_adapter_name(model_name_or_path: str) -> str:
-    """Infer the prompt adapter from a GGUF filename or model alias."""
+    """Infer the canonical prompt template name from a GGUF filename or model alias."""
     low = model_name_or_path.lower()
     if "plamo" in low:
-        return "plamo3"
+        return "pfml_header"
     if "translategemma" in low:
-        return "translategemma"
+        return "gemma_raw"
     if "confucius" in low:
-        return "confucius_simul"
+        return "simul_streaming"
+    if "minitranslator" in low:
+        return "direct_user_nothink"
     if "qwen" in low or "index-translate" in low:
-        return "qwen_nothink"
-    return "default"
+        return "standard_nothink"
+    return "standard_chat"
 
 
 def _plamo_lang_code(spec: LanguageSpec) -> str:
@@ -33,24 +117,44 @@ def _plamo_lang_code(spec: LanguageSpec) -> str:
     return spec.iso
 
 
+def _flatten_system_into_user(messages: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Collapse leading system message into the user turn when no_system_prompt is enabled."""
+    if len(messages) >= 2 and messages[0]["role"] == "system" and messages[1]["role"] == "user":
+        combined = f"{messages[0]['content']}\n\n{messages[1]['content']}".strip()
+        return [{"role": "user", "content": combined}, *messages[2:]]
+    return messages
+
+
 def build_track1_messages(
     source_text: str,
     target_iso: str,
-    adapter: str = "default",
+    adapter: str = "standard_chat",
+    no_system_prompt: bool = False,
 ) -> list[dict[str, str]]:
-    """Build chat messages for Track 1: auto-detect source -> 1 target language."""
+    """Build chat messages for T1 (Single): auto-detect source -> 1 target language."""
+    tmpl = resolve_template_name(adapter)
     target = LANG_BY_ISO[target_iso]
-    if adapter == "plamo3":
-        # PLaMo-3 PFML3 native auto-detect: omit source_lang, pass target_lang in system header,
-        # and pass verbatim source text as the user message.
+
+    if tmpl == "pfml_header":
         tcode = _plamo_lang_code(target)
         return [
             {"role": "system", "content": f"[plamo-translate]\ntarget_lang={tcode}\n---"},
             {"role": "user", "content": source_text},
         ]
 
-    if adapter == "translategemma":
-        # When launched with `--chat-template gemma`, standard user-turn instructions work cleanly.
+    if tmpl == "direct_user_nothink":
+        # Official Caldalis/MiniTranslator-2B template: full target language name, user-only.
+        return [
+            {
+                "role": "user",
+                "content": (
+                    f"Translate the following text into {target.name}. Output only the translation:\n"
+                    f"{source_text}"
+                ),
+            }
+        ]
+
+    if tmpl == "gemma_raw":
         return [
             {
                 "role": "user",
@@ -62,7 +166,7 @@ def build_track1_messages(
             }
         ]
 
-    return [
+    msgs = [
         {
             "role": "system",
             "content": (
@@ -77,14 +181,17 @@ def build_track1_messages(
             "content": f"Target language: {target.name} ({target.iso})\n\nText:\n{source_text}",
         },
     ]
+    return _flatten_system_into_user(msgs) if no_system_prompt else msgs
 
 
 def build_track2_messages(
     source_text: str,
     target_isos: list[str],
-    adapter: str = "default",
+    adapter: str = "standard_chat",
+    no_system_prompt: bool = False,
 ) -> list[dict[str, str]]:
-    """Build chat messages for Track 2: auto-detect source -> N target languages in one prompt."""
+    """Build chat messages for T2 (Multi): auto-detect source -> N targets in one prompt."""
+    tmpl = resolve_template_name(adapter)
     target_specs = [LANG_BY_ISO[iso] for iso in target_isos]
     target_list = ", ".join(f"{s.name} ({s.iso})" for s in target_specs)
     keys_example = ", ".join(f'"{s.iso}": "..."' for s in target_specs)
@@ -97,17 +204,14 @@ def build_track2_messages(
         f"Source text:\n{source_text}"
     )
 
-    if adapter == "plamo3":
-        # PLaMo-3's embedded PFML3 template requires a valid target_lang or auto; pass the first
-        # target_lang so the server does not throw a Jinja exception, testing whether it follows
-        # the multi-target JSON instruction or falls back to single-target PFML3 behavior.
+    if tmpl == "pfml_header":
         first_code = _plamo_lang_code(target_specs[0])
         return [
             {"role": "system", "content": f"[plamo-translate]\ntarget_lang={first_code}\n---"},
             {"role": "user", "content": user_prompt},
         ]
 
-    if adapter == "translategemma":
+    if tmpl in {"gemma_raw", "direct_user_nothink"} or no_system_prompt:
         return [{"role": "user", "content": user_prompt}]
 
     return [
@@ -123,9 +227,6 @@ def build_track2_messages(
     ]
 
 
-_SIMUL_CONTROL_RE = re.compile(r"(?:<\|?(?:WAIT|READ|WRITE)\|?>|\[(?:WAIT|READ|WRITE)\])", flags=re.IGNORECASE)
-
-
 def split_streaming_chunks(text: str, num_chunks: int = 3) -> list[str]:
     """Split source text into streaming chunks on word (whitespace) or character (CJK) boundaries."""
     cleaned = (text or "").strip()
@@ -134,7 +235,6 @@ def split_streaming_chunks(text: str, num_chunks: int = 3) -> list[str]:
     if num_chunks <= 1 or len(cleaned) < 12:
         return [cleaned]
 
-    # Whitespace-delimited text: split on word boundaries preserving spaces.
     tokens = re.findall(r"\S+\s*", cleaned)
     if len(tokens) >= num_chunks:
         size = max(1, len(tokens) // num_chunks)
@@ -146,7 +246,6 @@ def split_streaming_chunks(text: str, num_chunks: int = 3) -> list[str]:
                 chunks.append(part)
         return chunks
 
-    # Unsegmented CJK / Thai / etc.: split evenly by character count.
     step = max(1, len(cleaned) // num_chunks)
     chunks = []
     for i in range(num_chunks):
@@ -199,7 +298,6 @@ def strip_thinking_and_fences(raw_text: str) -> str:
     """Remove <think>...</think> blocks and surrounding markdown code fences."""
     text = (raw_text or "").strip()
     text = _THINK_RE.sub("", text).strip()
-    # Handle unclosed <think> prefix if model hit max_tokens inside reasoning
     if "<think>" in text and "</think>" not in text:
         text = text.split("<think>", 1)[0].strip()
     fence = _CODE_FENCE_RE.search(text)
@@ -211,14 +309,13 @@ def strip_thinking_and_fences(raw_text: str) -> str:
 def parse_track1_response(raw_text: str) -> str:
     """Clean a single-target translation response."""
     cleaned = strip_thinking_and_fences(raw_text)
-    # Strip common accidental prefixes like "Translation:" if single line
     cleaned = re.sub(r"^(?:Translation|Output)\s*:\s*", "", cleaned, flags=re.IGNORECASE).strip()
     return cleaned
 
 
 @dataclass
 class Track2Parsed:
-    """Structured parse result for Track 2 multi-target output."""
+    """Structured parse result for T2 (Multi) output."""
 
     json_valid: bool
     detected_language: str | None
@@ -227,10 +324,9 @@ class Track2Parsed:
 
 
 def parse_track2_response(raw_text: str, target_isos: list[str]) -> Track2Parsed:
-    """Extract detected_language and per-target translations from Track 2 response."""
+    """Extract detected_language and per-target translations from T2 (Multi) response."""
     cleaned = strip_thinking_and_fences(raw_text)
 
-    # Attempt direct JSON parse, then substring {...} JSON parse
     candidates = [cleaned]
     start = cleaned.find("{")
     end = cleaned.rfind("}")
@@ -255,7 +351,6 @@ def parse_track2_response(raw_text: str, target_isos: list[str]) -> Track2Parsed
 
         raw_trans = obj.get("translations")
         if not isinstance(raw_trans, dict):
-            # Some models emit top-level ISO keys instead of nesting under "translations"
             raw_trans = obj
 
         translations: dict[str, str] = {}

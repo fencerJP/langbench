@@ -3,9 +3,9 @@
 Fast, reliable, **non-English-pivoted** benchmark for evaluating many-to-many text translation across **14 major world languages** (`en`, `zh`, `hi`, `es`, `ar`, `fr`, `pt`, `ru`, `id`, `ja`, `sw`, `tr`, `vi`, `ko`).
 
 Evaluates three tracks without disclosing the source language:
-- **Track 1 (`detect_single`)**: Auto-detect source language $\to$ 1 target language (`low` / `medium` difficulty).
-- **Track 2 (`detect_multi`)**: Auto-detect source language $\to$ 3 diverse target languages in a single JSON prompt (`low` / `medium` difficulty).
-- **Track 3 (`hard_challenge`)**: Auto-detect source language $\to$ 1 target language on `hard` slang, technical jargon, and complex syntax items.
+- **T1 (Single) (`detect_single`)**: Auto-detect source language $\to$ 1 target language (`low` / `medium` difficulty).
+- **T2 (Multi) (`detect_multi`)**: Auto-detect source language $\to$ 3 diverse target languages in a single JSON prompt (`low` / `medium` difficulty).
+- **T3 (Hard) (`hard_challenge`)**: Auto-detect source language $\to$ 1 target language on `hard` slang, technical jargon, and complex syntax items.
 
 ## Installation
 
@@ -23,8 +23,10 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 2. Build unified 14-way corpus and smoke/fast/full manifests
 .venv/bin/langbench build-manifests --databank /mnt/Media/Downloads/databank/translation
 
-# 3. Run benchmark on a local GGUF model (tiers: smoke, fast, full — all include Tracks 1, 2, and 3)
+# 3. Inspect or override prompt templates (--template, --disable-thinking/--enable-thinking, --no-system-prompt)
+.venv/bin/langbench list-templates
 .venv/bin/langbench run --tier smoke --model /opt/models/Hy-MT3-7B/Hy-MT3-7B-Q4_K_M.gguf
+.venv/bin/langbench run --tier smoke --model /mnt/Scratch/model_testing/MiniTranslator-2B/MiniTranslator-2B-Q4_K_M.gguf --template direct_user_nothink --disable-thinking
 
 # 4. Score semantic accuracy with google/gemini-4-hydrogen (or a local Judge Model)
 .venv/bin/langbench judge results/smoke_*.jsonl \

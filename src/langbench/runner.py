@@ -24,6 +24,7 @@ from langbench.prompts import (
     detect_adapter_name,
     parse_track1_response,
     parse_track2_response,
+    resolve_template_name,
     split_streaming_chunks,
 )
 
@@ -176,6 +177,7 @@ def evaluate_item(
     adapter: str,
     max_tokens_t1: int = 512,
     max_tokens_t2: int = 1024,
+    no_system_prompt: bool = False,
 ) -> dict[str, Any]:
     """Run inference and compute per-target metrics for a single manifest item."""
     track = item["track"]
@@ -183,8 +185,9 @@ def evaluate_item(
     src_text = item["source_text"]
     target_isos: list[str] = item["target_isos"]
     refs: dict[str, str] = item["references"]
+    tmpl = resolve_template_name(adapter)
 
-    if track in {"detect_single", "hard_challenge"} and adapter == "confucius_simul":
+    if track in {"detect_single", "hard_challenge"} and tmpl == "simul_streaming":
         raw_text, latency_s, p_toks, c_toks = _run_confucius_streaming(
             client=client,
             src_text=src_text,
@@ -192,7 +195,9 @@ def evaluate_item(
             max_tokens=max_tokens_t1,
         )
     elif track in {"detect_single", "hard_challenge"}:
-        messages = build_track1_messages(src_text, target_isos[0], adapter=adapter)
+        messages = build_track1_messages(
+            src_text, target_isos[0], adapter=tmpl, no_system_prompt=no_system_prompt
+        )
         gen = client.chat(messages, max_tokens=max_tokens_t1, temperature=0.0)
         raw_text, latency_s, p_toks, c_toks = (
             gen.text,
@@ -201,7 +206,9 @@ def evaluate_item(
             gen.completion_tokens,
         )
     else:
-        messages = build_track2_messages(src_text, target_isos, adapter=adapter)
+        messages = build_track2_messages(
+            src_text, target_isos, adapter=tmpl, no_system_prompt=no_system_prompt
+        )
         gen = client.chat(messages, max_tokens=max_tokens_t2, temperature=0.0)
         raw_text, latency_s, p_toks, c_toks = (
             gen.text,
@@ -220,7 +227,7 @@ def evaluate_item(
     )
     return {
         "model": model_label,
-        "adapter": adapter,
+        "adapter": tmpl,
         "item_id": item["item_id"],
         "track": track,
         "dataset": item["dataset"],
@@ -287,6 +294,8 @@ def run_benchmark(
     threads: int = 8,
     limit: int | None = None,
     max_per_track: int | None = None,
+    disable_thinking: bool | None = None,
+    no_system_prompt: bool = False,
 ) -> list[dict[str, Any]]:
     """Run benchmark manifest against a model with resumable JSONL persistence."""
     items = load_manifest(manifest_path)
@@ -296,8 +305,9 @@ def run_benchmark(
         items = items[:limit]
 
     label = model_label or (model_path.stem if model_path else "external-server")
-    resolved_adapter = adapter or detect_adapter_name(
-        f"{label} {model_path.name if model_path else ''}"
+    resolved_adapter = resolve_template_name(
+        adapter
+        or detect_adapter_name(f"{label} {model_path.name if model_path else ''}")
     )
 
     out_jsonl.parent.mkdir(parents=True, exist_ok=True)
@@ -313,6 +323,7 @@ def run_benchmark(
             ctx_size=ctx_size,
             threads=threads,
             ngl=ngl,
+            disable_thinking=disable_thinking,
         ) as client:
             with out_jsonl.open("a", encoding="utf-8") as fout, Progress() as progress:
                 task = progress.add_task(f"Evaluating {label}", total=len(pending))
@@ -322,6 +333,7 @@ def run_benchmark(
                         client=client,
                         model_label=label,
                         adapter=resolved_adapter,
+                        no_system_prompt=no_system_prompt,
                     )
                     fout.write(json.dumps(rec, ensure_ascii=False) + "\n")
                     fout.flush()

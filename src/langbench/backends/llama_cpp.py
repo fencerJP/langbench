@@ -14,6 +14,8 @@ from typing import Any
 
 import httpx
 
+from langbench.prompts import PROMPT_TEMPLATES, resolve_template_name
+
 DEFAULT_LLAMA_SERVER_BIN = Path("/opt/docker/llama-nv100/bin/llama-server")
 DEFAULT_LLAMA_LIB_DIR = Path("/opt/docker/llama-nv100/bin")
 _CUDA_FREE_RE = re.compile(r"CUDA0:.*?\((\d+)\s*MiB,\s*(\d+)\s*MiB\s+free\)", re.IGNORECASE)
@@ -105,7 +107,7 @@ class LlamaCppClient:
         self,
         model_path: Path | None = None,
         base_url: str | None = None,
-        adapter: str = "default",
+        adapter: str = "standard_chat",
         ctx_size: int = 4096,
         threads: int = 8,
         ngl: int | None = None,
@@ -114,12 +116,17 @@ class LlamaCppClient:
         lib_dir: Path = DEFAULT_LLAMA_LIB_DIR,
         api_key: str | None = None,
         remote_model: str | None = None,
+        disable_thinking: bool | None = None,
     ) -> None:
         if model_path is None and base_url is None:
             raise ValueError("Provide either model_path or base_url.")
         self.model_path = model_path
         self.base_url = base_url.rstrip("/") if base_url else None
-        self.adapter = adapter
+        self.adapter = resolve_template_name(adapter)
+        if disable_thinking is None:
+            self.disable_thinking = PROMPT_TEMPLATES[self.adapter].disable_thinking_default
+        else:
+            self.disable_thinking = disable_thinking
         self.ctx_size = ctx_size
         self.threads = threads
         self.ngl = ngl
@@ -195,7 +202,7 @@ class LlamaCppClient:
         for ov in tensor_overrides:
             cmd.extend(["-ot", ov])
 
-        if self.adapter == "qwen_nothink":
+        if self.disable_thinking:
             cmd.extend(["--reasoning", "off", "--reasoning-budget", "0"])
 
         env = os.environ.copy()
@@ -245,7 +252,7 @@ class LlamaCppClient:
     ) -> GenerationResult:
         """Send a chat completion request (or formatted /completion for translategemma)."""
         assert self._http is not None and self.base_url is not None
-        if self.adapter == "translategemma":
+        if self.adapter == "gemma_raw":
             user_text = "\n\n".join(m["content"] for m in messages if m.get("content"))
             prompt = f"<start_of_turn>user\n{user_text}<end_of_turn>\n<start_of_turn>model\n"
             t0 = time.perf_counter()

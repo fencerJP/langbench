@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0] - 2026-12-04
+### Added
+- Structured `PROMPT_TEMPLATES` registry (`standard_chat`, `standard_nothink`, `direct_user_nothink`, `gemma_raw`, `pfml_header`, `simul_streaming`) with `langbench list-templates` CLI command.
+- Explicit CLI switches on `langbench run`: `--template` (aliased `--adapter`), `--disable-thinking/--enable-thinking`, and `--no-system-prompt`.
+- Fixed `MiniTranslator-2B` routing via `direct_user_nothink` (disabling thinking + official direct user prompt).
+- Renamed report track labels to `T1 (Single)`, `T2 (Multi)`, and `T3 (Hard)` and added a **Metrics Glossary** explaining `Judge MQM`, `chrF++`, `Source LID Acc`, and `EN Leak`.
+
 ## [0.5.0] - 2026-12-04
 ### Added
 - `confucius_simul` adapter and streaming `<STREAMING_HISTORY>` / `<CURRENT_INPUT>` `WAIT`/`WRITE` execution loop in `src/langbench/runner.py` for `Confucius4-T3PO`.

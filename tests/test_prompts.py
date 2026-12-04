@@ -1,6 +1,7 @@
 """Unit tests for prompt adapters and Track 1 / Track 2 response parsers."""
 
 from langbench.prompts import (
+    PROMPT_TEMPLATES,
     build_confucius_simul_messages,
     build_track1_messages,
     build_track2_messages,
@@ -8,18 +9,35 @@ from langbench.prompts import (
     detect_adapter_name,
     parse_track1_response,
     parse_track2_response,
+    resolve_template_name,
     split_streaming_chunks,
 )
 
 
 def test_detect_adapter_name() -> None:
-    assert detect_adapter_name("Qwen3.8-27B-Cold-Fusion-Q8_0.gguf") == "qwen_nothink"
-    assert detect_adapter_name("Index-Translate-9B.IQ4_XS.gguf") == "qwen_nothink"
-    assert detect_adapter_name("Confucius4-T3PO-Q5_K_M.gguf") == "confucius_simul"
-    assert detect_adapter_name("plamo-3-translate-8b-Q4_K_M.gguf") == "plamo3"
-    assert detect_adapter_name("translategemma-27b-it-Q4_K_S.gguf") == "translategemma"
-    assert detect_adapter_name("Hy-MT3-7B-Q4_K_M.gguf") == "default"
-    assert detect_adapter_name("MiniTranslator-2B-Q4_K_M.gguf") == "default"
+    assert detect_adapter_name("Qwen3.8-27B-Cold-Fusion-Q8_0.gguf") == "standard_nothink"
+    assert detect_adapter_name("Index-Translate-9B.IQ4_XS.gguf") == "standard_nothink"
+    assert detect_adapter_name("MiniTranslator-2B-Q4_K_M.gguf") == "direct_user_nothink"
+    assert detect_adapter_name("Confucius4-T3PO-Q5_K_M.gguf") == "simul_streaming"
+    assert detect_adapter_name("plamo-3-translate-8b-Q4_K_M.gguf") == "pfml_header"
+    assert detect_adapter_name("translategemma-27b-it-Q4_K_S.gguf") == "gemma_raw"
+    assert detect_adapter_name("Hy-MT3-7B-Q4_K_M.gguf") == "standard_chat"
+
+    assert resolve_template_name("default") == "standard_chat"
+    assert resolve_template_name("qwen_nothink") == "standard_nothink"
+    assert resolve_template_name("minitranslator") == "direct_user_nothink"
+    assert len(PROMPT_TEMPLATES) == 6
+
+
+def test_minitranslator_and_no_system_prompt() -> None:
+    msgs = build_track1_messages("こんにちは", "es", adapter="direct_user_nothink")
+    assert len(msgs) == 1
+    assert msgs[0]["role"] == "user"
+    assert "Translate the following text into Spanish." in msgs[0]["content"]
+
+    flat = build_track1_messages("Hola", "fr", adapter="standard_chat", no_system_prompt=True)
+    assert len(flat) == 1
+    assert flat[0]["role"] == "user"
 
 
 def test_plamo3_track1_prompt_omits_source_lang() -> None:

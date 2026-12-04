@@ -200,5 +200,8 @@ def test_three_track_composite_score_and_parity() -> None:
     assert "100% Prompt Parity" in msg
     md = generate_markdown_report([s])
     assert "google/gemini-2.5-flash (OpenRouter)" in md
-    assert "T3 (Hard) Score" in md
+    assert "T1 (Single)" in md
+    assert "T2 (Multi)" in md
+    assert "T3 (Hard)" in md
+    assert "Metrics Glossary" in md
     assert "Granular Difficulty Tier Breakdown" in md

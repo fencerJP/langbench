@@ -11,7 +11,7 @@ from typing import Any
 import pyarrow.parquet as pq
 
 from langbench.download import DEFAULT_DATABANK_DIR
-from langbench.hard_suite import score_difficulty
+from langbench.hard_suite import assign_difficulty_tier
 from langbench.languages import ALL_ISOS, LANG_BY_ISO, LANGUAGES
 
 DEFAULT_DATA_DIR = Path("data")
@@ -181,16 +181,17 @@ def _pick_diverse_triplet(src_iso: str, rng: random.Random, include_en: bool) ->
 
 
 def _eligible_pool(records: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Group reasonably sized parallel records (25..420 chars in EN) by dataset with difficulty tags."""
+    """Group reasonably sized parallel records (25..420 chars in EN) by dataset with tier tags."""
     by_ds: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for rec in records:
         en_len = len(rec["translations"]["en"])
         if 25 <= en_len <= 420:
-            cat, dscore = score_difficulty(rec)
+            tier, cat, dscore = assign_difficulty_tier(rec)
             enriched = dict(rec)
+            enriched["difficulty_tier"] = tier
             enriched["category"] = cat
             enriched["difficulty_score"] = dscore
-            enriched["difficulty"] = "hard" if cat != "standard" else "standard"
+            enriched["difficulty"] = tier
             by_ds[rec["dataset"]].append(enriched)
     return by_ds
 
@@ -201,9 +202,10 @@ def _eligible_hard_pools(records: list[dict[str, Any]]) -> dict[str, list[dict[s
     for rec in records:
         en_len = len(rec["translations"]["en"])
         if 30 <= en_len <= 420:
-            cat, dscore = score_difficulty(rec)
-            if cat != "standard":
+            tier, cat, dscore = assign_difficulty_tier(rec)
+            if tier == "hard":
                 enriched = dict(rec)
+                enriched["difficulty_tier"] = "hard"
                 enriched["category"] = cat
                 enriched["difficulty_score"] = dscore
                 enriched["difficulty"] = "hard"
@@ -211,6 +213,26 @@ def _eligible_hard_pools(records: list[dict[str, Any]]) -> dict[str, list[dict[s
     for cat in by_cat:
         by_cat[cat].sort(key=lambda r: (r["difficulty_score"], len(r["translations"]["en"])), reverse=True)
     return by_cat
+
+
+def _sample_record_by_tier(
+    by_ds: dict[str, list[dict[str, Any]]],
+    ds_cycle: list[str],
+    idx: int,
+    desired_tier: str,
+    used_uids: set[str],
+    rng: random.Random,
+) -> dict[str, Any]:
+    ds_name = ds_cycle[idx % len(ds_cycle)]
+    pool = by_ds[ds_name]
+    tiered = [r for r in pool if r["difficulty_tier"] == desired_tier]
+    candidates = tiered if tiered else pool
+    for _ in range(len(candidates)):
+        rec = rng.choice(candidates)
+        if rec["uid"] not in used_uids:
+            used_uids.add(rec["uid"])
+            return rec
+    return rng.choice(candidates)
 
 
 def _sample_record(
@@ -236,17 +258,21 @@ def generate_manifests(
     manifest_dir: Path = DEFAULT_MANIFEST_DIR,
     seed: int = 20261203,
 ) -> dict[str, dict[str, int]]:
-    """Create deterministic smoke, fast, and full evaluation manifests."""
+    """Create deterministic smoke, fast, and full manifests with all 3 tracks (low/medium/hard)."""
     manifest_dir.mkdir(parents=True, exist_ok=True)
     by_ds = _eligible_pool(records)
     ds_names = [ds for ds in ("flores", "ntrex", "wmt24pp") if by_ds.get(ds)]
     if not ds_names:
         raise ValueError("No eligible parallel records found in unified corpus.")
 
+    hard_pools = _eligible_hard_pools(records)
+    hard_cats = [c for c in ("slang_colloquial", "technical_jargon", "complex_literary") if hard_pools.get(c)]
+
+    # Each tier includes Track 1 (low/medium), Track 2 (low/medium multi-target), Track 3 (hard_challenge).
     tier_configs = {
-        "smoke": {"t1_per_src": 1, "t2_per_src": 1},
-        "fast": {"t1_per_src": 6, "t2_per_src": 4},
-        "full": {"t1_per_src": 52, "t2_per_src": 10},  # 52 = 4 * 13 directed pairs per src
+        "smoke": {"t1_total": 6, "t2_total": 6, "t3_total": 6},
+        "fast": {"t1_total": 84, "t2_total": 56, "t3_total": 28},
+        "full": {"t1_total": 728, "t2_total": 140, "t3_total": 42},
     }
 
     summary: dict[str, dict[str, int]] = {}
@@ -255,99 +281,24 @@ def generate_manifests(
         used_uids: set[str] = set()
         items: list[dict[str, Any]] = []
 
-        # Track 1: auto-detect -> 1 target language (never English-pivoted)
-        # Rotate target offsets so every language appears evenly as source and target.
-        t1_per_src = cfg["t1_per_src"]
-        for src_idx, src_iso in enumerate(ALL_ISOS):
+        # Track 1: auto-detect -> 1 target language (low / medium difficulty)
+        for idx in range(cfg["t1_total"]):
+            src_idx = idx % len(ALL_ISOS)
+            src_iso = ALL_ISOS[src_idx]
             other_isos = [iso for iso in ALL_ISOS if iso != src_iso]
-            # For smoke/fast, rotate with offset so all 14 languages appear as targets
-            rotated = other_isos[src_idx % len(other_isos) :] + other_isos[: src_idx % len(other_isos)]
-            for k in range(t1_per_src):
-                tgt_iso = rotated[k % len(rotated)]
-                rec = _sample_record(by_ds, ds_names, src_idx + k, used_uids, rng)
-                items.append(
-                    {
-                        "item_id": f"{tier}_t1_{src_iso}_{tgt_iso}_{k}",
-                        "track": "detect_single",
-                        "source_uid": rec["uid"],
-                        "dataset": rec["dataset"],
-                        "domain": rec["domain"],
-                        "difficulty": rec.get("difficulty", "standard"),
-                        "category": rec.get("category", "standard"),
-                        "source_iso": src_iso,
-                        "target_isos": [tgt_iso],
-                        "source_text": rec["translations"][src_iso],
-                        "references": {tgt_iso: rec["translations"][tgt_iso]},
-                    }
-                )
-
-        # Track 2: auto-detect -> 3 diverse target languages in a single prompt
-        t2_per_src = cfg["t2_per_src"]
-        for src_idx, src_iso in enumerate(ALL_ISOS):
-            for k in range(t2_per_src):
-                # Include English as one of the 3 targets only ~25% of the time when src != en
-                include_en = src_iso != "en" and ((src_idx + k) % 4 == 0)
-                targets = _pick_diverse_triplet(src_iso, rng, include_en=include_en)
-                rec = _sample_record(by_ds, ds_names, src_idx + k + 1, used_uids, rng)
-                items.append(
-                    {
-                        "item_id": f"{tier}_t2_{src_iso}_{k}",
-                        "track": "detect_multi",
-                        "source_uid": rec["uid"],
-                        "dataset": rec["dataset"],
-                        "domain": rec["domain"],
-                        "difficulty": rec.get("difficulty", "standard"),
-                        "category": rec.get("category", "standard"),
-                        "source_iso": src_iso,
-                        "target_isos": targets,
-                        "source_text": rec["translations"][src_iso],
-                        "references": {t: rec["translations"][t] for t in targets},
-                    }
-                )
-
-        out_path = manifest_dir / f"{tier}.jsonl"
-        with out_path.open("w", encoding="utf-8") as f:
-            for item in items:
-                f.write(json.dumps(item, ensure_ascii=False) + "\n")
-
-        t1_count = sum(1 for it in items if it["track"] == "detect_single")
-        t2_count = sum(1 for it in items if it["track"] == "detect_multi")
-        summary[tier] = {
-            "total_prompts": len(items),
-            "track1_prompts": t1_count,
-            "track2_prompts": t2_count,
-            "total_target_evals": sum(len(it["target_isos"]) for it in items),
-        }
-
-    # Generate high-level 'hard' benchmark tier (slang, technical jargon, complex literary)
-    hard_pools = _eligible_hard_pools(records)
-    hard_cats = [c for c in ("slang_colloquial", "technical_jargon", "complex_literary") if hard_pools.get(c)]
-    if hard_cats:
-        rng = random.Random(f"{seed}:hard")
-        used_hard_uids: set[str] = set()
-        hard_items: list[dict[str, Any]] = []
-
-        def _pick_hard(cat_idx: int) -> dict[str, Any]:
-            cat = hard_cats[cat_idx % len(hard_cats)]
-            pool = hard_pools[cat][:60]  # top 60 hardest per category
-            for candidate in pool:
-                if candidate["uid"] not in used_hard_uids:
-                    used_hard_uids.add(candidate["uid"])
-                    return candidate
-            return rng.choice(pool)
-
-        for src_idx, src_iso in enumerate(ALL_ISOS):
-            other_isos = [iso for iso in ALL_ISOS if iso != src_iso]
-            tgt_iso = other_isos[src_idx % len(other_isos)]
-            rec = _pick_hard(src_idx)
-            hard_items.append(
+            cycle = idx // len(ALL_ISOS)
+            tgt_iso = other_isos[(src_idx + cycle) % len(other_isos)]
+            desired_tier = "low" if idx % 2 == 0 else "medium"
+            rec = _sample_record_by_tier(by_ds, ds_names, idx, desired_tier, used_uids, rng)
+            items.append(
                 {
-                    "item_id": f"hard_t1_{src_iso}_{tgt_iso}_0",
+                    "item_id": f"{tier}_t1_{src_iso}_{tgt_iso}_{idx}",
                     "track": "detect_single",
                     "source_uid": rec["uid"],
                     "dataset": rec["dataset"],
                     "domain": rec["domain"],
-                    "difficulty": "hard",
+                    "difficulty_tier": rec["difficulty_tier"],
+                    "difficulty": rec["difficulty_tier"],
                     "category": rec["category"],
                     "source_iso": src_iso,
                     "target_isos": [tgt_iso],
@@ -356,18 +307,24 @@ def generate_manifests(
                 }
             )
 
-        for src_idx, src_iso in enumerate(ALL_ISOS):
-            include_en = src_iso != "en" and (src_idx % 4 == 0)
+        # Track 2: auto-detect -> 3 diverse target languages in a single JSON prompt (low / medium)
+        for idx in range(cfg["t2_total"]):
+            # Continue rotating source languages so smoke covers all 14 languages across tracks
+            src_idx = (cfg["t1_total"] + idx) % len(ALL_ISOS)
+            src_iso = ALL_ISOS[src_idx]
+            include_en = src_iso != "en" and (idx % 4 == 0)
             targets = _pick_diverse_triplet(src_iso, rng, include_en=include_en)
-            rec = _pick_hard(src_idx + 1)
-            hard_items.append(
+            desired_tier = "low" if idx % 2 == 0 else "medium"
+            rec = _sample_record_by_tier(by_ds, ds_names, idx + 1, desired_tier, used_uids, rng)
+            items.append(
                 {
-                    "item_id": f"hard_t2_{src_iso}_0",
+                    "item_id": f"{tier}_t2_{src_iso}_{idx}",
                     "track": "detect_multi",
                     "source_uid": rec["uid"],
                     "dataset": rec["dataset"],
                     "domain": rec["domain"],
-                    "difficulty": "hard",
+                    "difficulty_tier": rec["difficulty_tier"],
+                    "difficulty": rec["difficulty_tier"],
                     "category": rec["category"],
                     "source_iso": src_iso,
                     "target_isos": targets,
@@ -376,16 +333,51 @@ def generate_manifests(
                 }
             )
 
-        hard_path = manifest_dir / "hard.jsonl"
-        with hard_path.open("w", encoding="utf-8") as f:
-            for item in hard_items:
+        # Track 3: hard_challenge (slang_colloquial, technical_jargon, complex_literary)
+        if hard_cats:
+            for idx in range(cfg["t3_total"]):
+                src_idx = (cfg["t1_total"] + cfg["t2_total"] + idx) % len(ALL_ISOS)
+                src_iso = ALL_ISOS[src_idx]
+                other_isos = [iso for iso in ALL_ISOS if iso != src_iso]
+                tgt_iso = other_isos[(src_idx + idx + 2) % len(other_isos)]
+                cat = hard_cats[idx % len(hard_cats)]
+                pool = hard_pools[cat][:60]
+                rec = None
+                for cand in pool:
+                    if cand["uid"] not in used_uids:
+                        used_uids.add(cand["uid"])
+                        rec = cand
+                        break
+                if rec is None:
+                    rec = rng.choice(pool)
+                items.append(
+                    {
+                        "item_id": f"{tier}_t3_{src_iso}_{tgt_iso}_{idx}",
+                        "track": "hard_challenge",
+                        "source_uid": rec["uid"],
+                        "dataset": rec["dataset"],
+                        "domain": rec["domain"],
+                        "difficulty_tier": "hard",
+                        "difficulty": "hard",
+                        "category": rec["category"],
+                        "source_iso": src_iso,
+                        "target_isos": [tgt_iso],
+                        "source_text": rec["translations"][src_iso],
+                        "references": {tgt_iso: rec["translations"][tgt_iso]},
+                    }
+                )
+
+        out_path = manifest_dir / f"{tier}.jsonl"
+        with out_path.open("w", encoding="utf-8") as f:
+            for item in items:
                 f.write(json.dumps(item, ensure_ascii=False) + "\n")
 
-        summary["hard"] = {
-            "total_prompts": len(hard_items),
-            "track1_prompts": 14,
-            "track2_prompts": 14,
-            "total_target_evals": sum(len(it["target_isos"]) for it in hard_items),
+        summary[tier] = {
+            "total_prompts": len(items),
+            "track1_prompts": sum(1 for it in items if it["track"] == "detect_single"),
+            "track2_prompts": sum(1 for it in items if it["track"] == "detect_multi"),
+            "track3_prompts": sum(1 for it in items if it["track"] == "hard_challenge"),
+            "total_target_evals": sum(len(it["target_isos"]) for it in items),
         }
 
     return summary

@@ -133,3 +133,14 @@ def score_difficulty(record: dict[str, Any]) -> tuple[str, float]:
     if best_score < 3.5:
         return "standard", round(best_score, 2)
     return best_cat, round(best_score, 2)
+
+
+def assign_difficulty_tier(record: dict[str, Any]) -> tuple[str, str, float]:
+    """Assign granular ('low', 'medium', 'hard') tier alongside category and numeric score."""
+    en_text = (record.get("translations", {}).get("en") or "").strip()
+    cat, dscore = score_difficulty(record)
+    if cat != "standard":
+        return "hard", cat, dscore
+    if dscore >= 1.5 or len(en_text) >= 100:
+        return "medium", "standard", dscore
+    return "low", "standard", dscore

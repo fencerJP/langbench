@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import socket
 import subprocess
 import time
@@ -15,33 +16,55 @@ import httpx
 
 DEFAULT_LLAMA_SERVER_BIN = Path("/opt/docker/llama-nv100/bin/llama-server")
 DEFAULT_LLAMA_LIB_DIR = Path("/opt/docker/llama-nv100/bin")
+_CUDA_FREE_RE = re.compile(r"CUDA0:.*?\((\d+)\s*MiB,\s*(\d+)\s*MiB\s+free\)", re.IGNORECASE)
 
 
-def query_free_vram_mib() -> int | None:
-    """Query free VRAM in MiB on CUDA0 via nvidia-smi, returning None if unavailable."""
+def query_free_vram_mib(
+    server_bin: Path = DEFAULT_LLAMA_SERVER_BIN,
+    lib_dir: Path = DEFAULT_LLAMA_LIB_DIR,
+) -> int | None:
+    """Query free VRAM in MiB via nvidia-smi, falling back to llama-server --list-devices."""
     try:
         out = subprocess.check_output(
             ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
             text=True,
+            stderr=subprocess.DEVNULL,
             timeout=5,
         )
         lines = [line.strip() for line in out.splitlines() if line.strip()]
-        if not lines:
-            return None
-        return int(lines[0])
+        if lines and lines[0].isdigit():
+            return int(lines[0])
     except Exception:
-        return None
+        pass
+
+    try:
+        env = os.environ.copy()
+        existing_ld = env.get("LD_LIBRARY_PATH", "")
+        env["LD_LIBRARY_PATH"] = f"{lib_dir}:{existing_ld}" if existing_ld else str(lib_dir)
+        out = subprocess.check_output(
+            [str(server_bin), "--list-devices"],
+            text=True,
+            stderr=subprocess.STDOUT,
+            env=env,
+            timeout=10,
+        )
+        m = _CUDA_FREE_RE.search(out)
+        if m:
+            return int(m.group(2))
+    except Exception:
+        pass
+    return None
 
 
-def pick_safe_ngl(model_path: Path, reserve_mib: int = 2500) -> tuple[int, list[str], int | None]:
+def pick_safe_ngl(model_path: Path, reserve_mib: int = 2000) -> tuple[int, list[str], int | None]:
     """Select safe -ngl and tensor overrides based on model size, MoE structure, and free VRAM."""
     free_mib = query_free_vram_mib()
     size_mib = model_path.stat().st_size // (1024 * 1024)
     if free_mib is None:
         return 0, [], None
 
-    # Full offload when model + KV/compute buffer (~1200 MiB) + reserve headroom fit comfortably.
-    if free_mib >= (size_mib + 1200 + reserve_mib):
+    # Full offload when model + KV/compute buffer (~1000 MiB) + reserve headroom fit comfortably.
+    if free_mib >= (size_mib + 1000 + reserve_mib):
         return 99, [], free_mib
 
     # MoE hybrid offload: keep attention/shared tensors on GPU, experts on CPU.
@@ -51,7 +74,7 @@ def pick_safe_ngl(model_path: Path, reserve_mib: int = 2500) -> tuple[int, list[
 
     # Conservative partial offload for large dense models without risking OOM.
     if free_mib >= 5000 and size_mib > 0:
-        budget = min(3500, free_mib - 2800)
+        budget = min(3500, free_mib - 2500)
         if budget > 500:
             est_ngl = max(0, min(14, int((budget / size_mib) * 48)))
             return est_ngl, [], free_mib
@@ -86,9 +109,11 @@ class LlamaCppClient:
         ctx_size: int = 4096,
         threads: int = 8,
         ngl: int | None = None,
-        request_timeout_s: float = 300.0,
+        request_timeout_s: float = 600.0,
         server_bin: Path = DEFAULT_LLAMA_SERVER_BIN,
         lib_dir: Path = DEFAULT_LLAMA_LIB_DIR,
+        api_key: str | None = None,
+        remote_model: str | None = None,
     ) -> None:
         if model_path is None and base_url is None:
             raise ValueError("Provide either model_path or base_url.")
@@ -101,6 +126,8 @@ class LlamaCppClient:
         self.request_timeout_s = request_timeout_s
         self.server_bin = server_bin
         self.lib_dir = lib_dir
+        self.api_key = api_key
+        self.remote_model = remote_model
         self._proc: subprocess.Popen[str] | None = None
         self._http: httpx.Client | None = None
         self.active_ngl: int | None = None
@@ -117,9 +144,14 @@ class LlamaCppClient:
 
     def start(self) -> None:
         """Start managed llama-server if base_url was not supplied, then wait for /health."""
-        self._http = httpx.Client(timeout=self.request_timeout_s)
+        headers: dict[str, str] = {}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        self._http = httpx.Client(timeout=self.request_timeout_s, headers=headers)
         if self.base_url is not None:
-            self._wait_healthy(timeout_s=30.0)
+            # Skip local /health probe for remote OpenAI-compatible APIs like OpenRouter.
+            if self.base_url.startswith("http://127.0.0.1") or self.base_url.startswith("http://localhost"):
+                self._wait_healthy(timeout_s=30.0)
             return
 
         assert self.model_path is not None
@@ -235,14 +267,19 @@ class LlamaCppClient:
             )
 
         payload: dict[str, Any] = {
-            "model": self.model_path.name if self.model_path else "local-model",
+            "model": self.remote_model or (self.model_path.name if self.model_path else "local-model"),
             "messages": messages,
             "temperature": temperature,
             "max_tokens": max_tokens,
             "stream": False,
         }
+        chat_url = (
+            f"{self.base_url}/chat/completions"
+            if self.base_url.endswith("/v1")
+            else f"{self.base_url}/v1/chat/completions"
+        )
         t0 = time.perf_counter()
-        resp = self._http.post(f"{self.base_url}/v1/chat/completions", json=payload)
+        resp = self._http.post(chat_url, json=payload)
         elapsed = time.perf_counter() - t0
         resp.raise_for_status()
         data = resp.json()

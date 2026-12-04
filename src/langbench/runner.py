@@ -62,7 +62,7 @@ def score_from_raw(
     refs: dict[str, str],
 ) -> dict[str, Any]:
     """Parse raw model text and compute per-target + Track 2 LID/JSON metrics."""
-    if track == "detect_single":
+    if track in {"detect_single", "hard_challenge"}:
         tgt_iso = target_isos[0]
         hyp = parse_track1_response(raw_response)
         comp = check_target_compliance(hyp, tgt_iso, source_text=src_text, source_iso=src_iso)
@@ -121,7 +121,7 @@ def evaluate_item(
     target_isos: list[str] = item["target_isos"]
     refs: dict[str, str] = item["references"]
 
-    if track == "detect_single":
+    if track in {"detect_single", "hard_challenge"}:
         messages = build_track1_messages(src_text, target_isos[0], adapter=adapter)
         gen = client.chat(messages, max_tokens=max_tokens_t1, temperature=0.0)
     else:
@@ -143,7 +143,8 @@ def evaluate_item(
         "track": track,
         "dataset": item["dataset"],
         "domain": item["domain"],
-        "difficulty": item.get("difficulty", "standard"),
+        "difficulty_tier": item.get("difficulty_tier", item.get("difficulty", "medium")),
+        "difficulty": item.get("difficulty", "medium"),
         "category": item.get("category", "standard"),
         "source_iso": src_iso,
         "target_isos": target_isos,

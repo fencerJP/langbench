@@ -78,6 +78,7 @@ def build_manifests(
     table.add_column("Total Prompts", justify="right")
     table.add_column("Track 1", justify="right")
     table.add_column("Track 2 (3-way)", justify="right")
+    table.add_column("Track 3 (Hard)", justify="right")
     table.add_column("Target Evals", justify="right")
     for tier, stats in summary.items():
         table.add_row(
@@ -85,6 +86,7 @@ def build_manifests(
             str(stats["total_prompts"]),
             str(stats["track1_prompts"]),
             str(stats["track2_prompts"]),
+            str(stats.get("track3_prompts", 0)),
             str(stats["total_target_evals"]),
         )
     console.print(table)
@@ -214,6 +216,8 @@ def judge(
     jsonl_paths: list[Path] = typer.Argument(..., help="One or more prediction JSONL files to score."),
     model: Optional[Path] = typer.Option(None, "--model", help="Path to local judge GGUF model."),
     base_url: Optional[str] = typer.Option(None, "--base-url", help="External OpenAI-compatible judge server URL."),
+    api_key_file: Optional[Path] = typer.Option(None, "--api-key-file", help="Path to Bearer API key file."),
+    remote_model: Optional[str] = typer.Option(None, "--remote-model", help="Model ID for remote API (e.g. OpenRouter)."),
     judge_name: Optional[str] = typer.Option(None, "--judge-name", help="Explicit judge model name recorded in results."),
     adapter: str = typer.Option("qwen_nothink", "--adapter", help="Judge model prompt adapter."),
     ngl: Optional[int] = typer.Option(None, "--ngl", help="Override -ngl GPU layer count."),
@@ -226,7 +230,8 @@ def judge(
     """Run MQM semantic adequacy & fluency scoring and record judge attribution."""
     if model is None and base_url is None:
         raise typer.BadParameter("Provide either --model or --base-url.")
-    resolved_name = judge_name or (model.stem if model else "external-judge")
+    api_key = api_key_file.read_text(encoding="utf-8").strip() if api_key_file else None
+    resolved_name = judge_name or remote_model or (model.stem if model else "external-judge")
     with LlamaCppClient(
         model_path=model,
         base_url=base_url,
@@ -234,6 +239,8 @@ def judge(
         ngl=ngl,
         threads=threads,
         ctx_size=2048,
+        api_key=api_key,
+        remote_model=remote_model,
     ) as client:
         for jp in jsonl_paths:
             stats = judge_predictions_file(

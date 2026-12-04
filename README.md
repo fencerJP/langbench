@@ -2,9 +2,10 @@
 
 Fast, reliable, **non-English-pivoted** benchmark for evaluating many-to-many text translation across **14 major world languages** (`en`, `zh`, `hi`, `es`, `ar`, `fr`, `pt`, `ru`, `id`, `ja`, `sw`, `tr`, `vi`, `ko`).
 
-Evaluates two tracks without disclosing the source language:
-- **Track 1 (`detect_single`)**: Auto-detect source language $\to$ 1 target language.
-- **Track 2 (`detect_multi`)**: Auto-detect source language $\to$ 3 diverse target languages in a single JSON prompt.
+Evaluates three tracks without disclosing the source language:
+- **Track 1 (`detect_single`)**: Auto-detect source language $\to$ 1 target language (`low` / `medium` difficulty).
+- **Track 2 (`detect_multi`)**: Auto-detect source language $\to$ 3 diverse target languages in a single JSON prompt (`low` / `medium` difficulty).
+- **Track 3 (`hard_challenge`)**: Auto-detect source language $\to$ 1 target language on `hard` slang, technical jargon, and complex syntax items.
 
 ## Installation
 
@@ -22,16 +23,18 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 # 2. Build unified 14-way corpus and smoke/fast/full manifests
 .venv/bin/langbench build-manifests --databank /mnt/Media/Downloads/databank/translation
 
-# 3. Run benchmark on a local GGUF model (tiers: smoke, hard, fast, full)
-.venv/bin/langbench run --tier hard --model /opt/models/Hy-MT3-7B/Hy-MT3-7B-Q4_K_M.gguf
+# 3. Run benchmark on a local GGUF model (tiers: smoke, fast, full — all include Tracks 1, 2, and 3)
+.venv/bin/langbench run --tier smoke --model /opt/models/Hy-MT3-7B/Hy-MT3-7B-Q4_K_M.gguf
 
-# 4. Score semantic accuracy with an explicit Judge Model (MQM 0-100)
-.venv/bin/langbench judge results/hard_Hy-MT3-7B.jsonl \
-  --model /opt/models/Qwen-3.5-4B/Qwen3.5-4B-IQ4_NL.gguf \
-  --judge-name Qwen3.5-4B-IQ4_NL
+# 4. Score semantic accuracy with OpenRouter or a local Judge Model (MQM 0-100)
+.venv/bin/langbench judge results/smoke_*.jsonl \
+  --base-url https://openrouter.ai/api/v1 \
+  --api-key-file .secret/.openrouter-key \
+  --remote-model openai/gpt-4.1-mini \
+  --judge-name "openai/gpt-4.1-mini (OpenRouter)"
 
-# 5. Generate comparative report with Final Overall Score & Judge Attribution
-.venv/bin/langbench report results/hard_*.jsonl --out-md results/hard_report.md
+# 5. Generate comparative report with 100% prompt parity, Final Overall Score & Judge Attribution
+.venv/bin/langbench report results/smoke_*.jsonl --out-md results/smoke_report.md
 ```
 
 ## Multi-Model Consensus Gap-Filling

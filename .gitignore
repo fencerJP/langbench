@@ -6,3 +6,7 @@ __pycache__/
 results/
 data/
 *.log
+.secret/
+**/.secret/
+.openrouter-key
+*.key

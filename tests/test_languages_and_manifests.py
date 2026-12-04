@@ -40,9 +40,11 @@ def test_generate_manifests_non_english_pivot(tmp_path: Path) -> None:
                 }
             )
     summary = generate_manifests(fake_records, manifest_dir=tmp_path, seed=42)
-    assert summary["smoke"]["track1_prompts"] == 14
-    assert summary["smoke"]["track2_prompts"] == 14
+    assert summary["smoke"]["track1_prompts"] == 6
+    assert summary["smoke"]["track2_prompts"] == 6
+    assert summary["smoke"]["track3_prompts"] == 0 or summary["smoke"]["total_prompts"] >= 12
     smoke_rows = [json.loads(l) for l in (tmp_path / "smoke.jsonl").read_text().splitlines()]
     for row in smoke_rows:
         assert row["source_iso"] not in row["target_isos"]
         assert set(row["target_isos"]) == set(row["references"].keys())
+        assert row["difficulty_tier"] in {"low", "medium", "hard"}

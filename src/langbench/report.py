@@ -1,4 +1,4 @@
-"""Aggregation, composite Final Overall Score, and Markdown/JSON report generation."""
+"""Aggregation, 3-track Final Overall Score, parity verification, and report generation."""
 
 from __future__ import annotations
 
@@ -22,16 +22,18 @@ def load_predictions(jsonl_path: Path) -> list[dict[str, Any]]:
 
 
 def _collect_qualitative_samples(records: list[dict[str, Any]], max_samples: int = 2) -> list[dict[str, str]]:
-    """Extract representative Track 1 and Track 2 samples for qualitative inspection."""
+    """Extract representative Track 1, Track 2, and Track 3 samples for qualitative inspection."""
     samples: list[dict[str, str]] = []
     t1 = [r for r in records if r["track"] == "detect_single" and r["source_iso"] != "en"]
     t2 = [r for r in records if r["track"] == "detect_multi" and r["source_iso"] != "en"]
-    for rec in (t1[:max_samples] + t2[:1]):
+    t3 = [r for r in records if r["track"] == "hard_challenge" and r["source_iso"] != "en"]
+    for rec in (t1[:1] + t2[:1] + t3[:max_samples]):
         for tgt, m in list(rec["per_target"].items())[:1]:
             samples.append(
                 {
                     "item_id": rec["item_id"],
                     "track": rec["track"],
+                    "difficulty_tier": rec.get("difficulty_tier", rec.get("difficulty", "medium")),
                     "category": rec.get("category", "standard"),
                     "pair": f"{rec['source_iso']}->{tgt}",
                     "chrf_pp": f"{m['chrf_pp']:.1f}",
@@ -46,11 +48,15 @@ def _collect_qualitative_samples(records: list[dict[str, Any]], max_samples: int
 def compute_composite_scores(
     t1_stats: dict[str, Any],
     t2_stats: dict[str, Any],
+    t3_stats: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compute Track 1, Track 2, and Final Overall Score (0-100) from track aggregates."""
+    """Compute Track 1, Track 2, optional Track 3, and Final Overall Score (0-100)."""
+    has_t3 = t3_stats is not None and t3_stats.get("n_targets", 0) > 0
     t1_judge = t1_stats.get("mean_judge_overall")
     t2_judge = t2_stats.get("mean_judge_overall")
-    has_hybrid = t1_judge is not None and t2_judge is not None
+    t3_judge = t3_stats.get("mean_judge_overall") if has_t3 and t3_stats is not None else None
+
+    has_hybrid = (t1_judge is not None and t2_judge is not None) and (not has_t3 or t3_judge is not None)
 
     if has_hybrid:
         scoring_mode = "hybrid_judge_lexical"
@@ -65,6 +71,11 @@ def compute_composite_scores(
             + 0.10 * float(t2_stats["source_lid_pct"])
             + 0.10 * float(t2_stats["target_compliance_pct"])
         )
+        t3_score = (
+            0.55 * float(t3_judge)
+            + 0.35 * float(t3_stats["corpus_chrf_pp"])
+            + 0.10 * float(t3_stats["target_compliance_pct"])
+        ) if has_t3 and t3_stats is not None else None
     else:
         scoring_mode = "lexical_only"
         t1_score = (
@@ -76,16 +87,31 @@ def compute_composite_scores(
             + 0.15 * float(t2_stats["source_lid_pct"])
             + 0.15 * float(t2_stats["target_compliance_pct"])
         )
+        t3_score = (
+            0.80 * float(t3_stats["corpus_chrf_pp"])
+            + 0.20 * float(t3_stats["target_compliance_pct"])
+        ) if has_t3 and t3_stats is not None else None
 
-    mean_leak = 0.5 * (float(t1_stats["english_leak_pct"]) + float(t2_stats["english_leak_pct"]))
-    final_score = max(0.0, min(100.0, 0.50 * t1_score + 0.50 * t2_score - 0.50 * mean_leak))
+    leak_vals = [float(t1_stats["english_leak_pct"]), float(t2_stats["english_leak_pct"])]
+    if has_t3 and t3_stats is not None:
+        leak_vals.append(float(t3_stats["english_leak_pct"]))
+    mean_leak = sum(leak_vals) / len(leak_vals)
 
-    return {
+    if t3_score is not None:
+        raw_overall = 0.35 * t1_score + 0.35 * t2_score + 0.30 * t3_score - 0.50 * mean_leak
+    else:
+        raw_overall = 0.50 * t1_score + 0.50 * t2_score - 0.50 * mean_leak
+
+    final_score = max(0.0, min(100.0, raw_overall))
+    out: dict[str, Any] = {
         "scoring_mode": scoring_mode,
         "track1_score": round(t1_score, 2),
         "track2_score": round(t2_score, 2),
         "final_overall_score": round(final_score, 2),
     }
+    if t3_score is not None:
+        out["track3_score"] = round(t3_score, 2)
+    return out
 
 
 def _collect_judge_models(records: list[dict[str, Any]]) -> list[str]:
@@ -101,7 +127,7 @@ def _collect_judge_models(records: list[dict[str, Any]]) -> list[str]:
 
 
 def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Compute Track 1, Track 2, Final Overall Score, judge attribution, and breakdowns."""
+    """Compute 3-track metrics, Final Overall Score, difficulty tier breakdown, and judge info."""
     if not records:
         return {}
 
@@ -111,6 +137,7 @@ def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
 
     t1 = [r for r in records if r["track"] == "detect_single"]
     t2 = [r for r in records if r["track"] == "detect_multi"]
+    t3 = [r for r in records if r["track"] == "hard_challenge"]
 
     def _agg_targets(subset: list[dict[str, Any]], non_en_only: bool = False) -> dict[str, Any]:
         hyps: list[str] = []
@@ -155,6 +182,8 @@ def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
     t1_non_en = _agg_targets(t1, non_en_only=True)
     t2_stats = _agg_targets(t2, non_en_only=False)
     t2_non_en = _agg_targets(t2, non_en_only=True)
+    t3_stats = _agg_targets(t3, non_en_only=False)
+    t3_non_en = _agg_targets(t3, non_en_only=True)
 
     json_rate = 100.0 * mean_or_zero(1.0 if r["json_valid"] else 0.0 for r in t2)
     lid_rate = 100.0 * mean_or_zero(1.0 if r["source_lid_correct"] else 0.0 for r in t2)
@@ -164,7 +193,7 @@ def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
         "source_lid_pct": round(lid_rate, 1),
     }
 
-    composite = compute_composite_scores(t1_stats, t2_full)
+    composite = compute_composite_scores(t1_stats, t2_full, t3_stats if t3 else None)
 
     all_latencies = [float(r["latency_s"]) for r in records]
     total_time = sum(all_latencies)
@@ -174,14 +203,24 @@ def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
     by_tgt: dict[str, list[float]] = defaultdict(list)
     by_cat_chrf: dict[str, list[float]] = defaultdict(list)
     by_cat_judge: dict[str, list[float]] = defaultdict(list)
+    by_tier_chrf: dict[str, list[float]] = defaultdict(list)
+    by_tier_judge: dict[str, list[float]] = defaultdict(list)
+
     for rec in records:
         cat = rec.get("category", "standard")
+        dtier = rec.get("difficulty_tier", rec.get("difficulty", "medium"))
+        if dtier == "standard":
+            dtier = "medium"
         for tgt, m in rec["per_target"].items():
-            by_src[rec["source_iso"]].append(float(m["chrf_pp"]))
-            by_tgt[tgt].append(float(m["chrf_pp"]))
-            by_cat_chrf[cat].append(float(m["chrf_pp"]))
+            ch = float(m["chrf_pp"])
+            by_src[rec["source_iso"]].append(ch)
+            by_tgt[tgt].append(ch)
+            by_cat_chrf[cat].append(ch)
+            by_tier_chrf[dtier].append(ch)
             if isinstance(m.get("judge"), dict) and m["judge"].get("overall") is not None:
-                by_cat_judge[cat].append(float(m["judge"]["overall"]))
+                jv = float(m["judge"]["overall"])
+                by_cat_judge[cat].append(jv)
+                by_tier_judge[dtier].append(jv)
 
     by_category: dict[str, dict[str, Any]] = {}
     for cat, vals in sorted(by_cat_chrf.items()):
@@ -190,6 +229,15 @@ def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
             entry["mean_judge_overall"] = round(mean_or_zero(by_cat_judge[cat]), 2)
         by_category[cat] = entry
 
+    by_difficulty_tier: dict[str, dict[str, Any]] = {}
+    for dtier in ("low", "medium", "hard"):
+        vals = by_tier_chrf.get(dtier)
+        if vals:
+            entry = {"n_targets": len(vals), "mean_chrf_pp": round(mean_or_zero(vals), 2)}
+            if by_tier_judge.get(dtier):
+                entry["mean_judge_overall"] = round(mean_or_zero(by_tier_judge[dtier]), 2)
+            by_difficulty_tier[dtier] = entry
+
     return {
         "model": model_name,
         "adapter": adapter,
@@ -197,6 +245,7 @@ def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
         **composite,
         "prompts": len(records),
         "total_targets": total_targets,
+        "item_ids": sorted(r["item_id"] for r in records),
         "total_time_s": round(total_time, 1),
         "mean_latency_s": round(mean_or_zero(all_latencies), 2),
         "targets_per_sec": round(total_targets / total_time, 3) if total_time > 0 else 0.0,
@@ -204,6 +253,9 @@ def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
         "track1_non_en_to_non_en": t1_non_en,
         "track2": t2_full,
         "track2_non_en_to_non_en": t2_non_en,
+        "track3": t3_stats,
+        "track3_non_en_to_non_en": t3_non_en,
+        "by_difficulty_tier": by_difficulty_tier,
         "by_category": by_category,
         "by_source_chrf": {iso: round(mean_or_zero(by_src[iso]), 2) for iso in ALL_ISOS if by_src[iso]},
         "by_target_chrf": {iso: round(mean_or_zero(by_tgt[iso]), 2) for iso in ALL_ISOS if by_tgt[iso]},
@@ -211,65 +263,87 @@ def summarize_model(records: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def check_prompt_parity(summaries: list[dict[str, Any]]) -> tuple[bool, str]:
+    """Verify that all summarized models ran on the exact same set of prompt IDs."""
+    if len(summaries) <= 1:
+        n = summaries[0]["prompts"] if summaries else 0
+        return True, f"Single model ({n} prompts)"
+    ref_ids = set(summaries[0].get("item_ids", []))
+    all_equal = all(set(s.get("item_ids", [])) == ref_ids for s in summaries[1:])
+    if all_equal:
+        return True, f"100% Prompt Parity ({len(ref_ids)} identical prompts across all {len(summaries)} models)"
+    counts = ", ".join(f"{s['model']}={s['prompts']}" for s in summaries)
+    return False, f"WARNING: Unequal prompt sets ({counts})"
+
+
 def generate_markdown_report(
     summaries: list[dict[str, Any]],
     title: str = "LangBench Translation Accuracy Report",
 ) -> str:
-    """Render a comparative Markdown leaderboard foregrounding Final Overall Score and Judge Model."""
+    """Render a comparative Markdown leaderboard across 3 tracks and low/medium/hard tiers."""
     lines: list[str] = [f"# {title}", ""]
 
     all_judges = sorted({jm for s in summaries for jm in s.get("judge_models", [])})
     judge_str = ", ".join(f"`{j}`" for j in all_judges) if all_judges else "None (lexical metrics only)"
     modes = sorted({s.get("scoring_mode", "lexical_only") for s in summaries})
+    has_t3 = any("track3_score" in s for s in summaries)
+    parity_ok, parity_msg = check_prompt_parity(summaries)
 
     lines.append("## Benchmark Metadata & Scoring Formula")
     lines.append("")
+    lines.append(f"- **Prompt Parity**: {'✅ ' if parity_ok else '⚠️ '}{parity_msg}")
     lines.append(f"- **Judge Model(s)**: {judge_str}")
     lines.append(f"- **Scoring Mode(s)**: {', '.join(f'`{m}`' for m in modes)}")
+    if has_t3:
+        lines.append(
+            "- **Final Overall Score (`0–100`)**: `0.35 * Track1_Score + 0.35 * Track2_Score + 0.30 * Track3_Score - 0.50 * Mean_EN_Leak_Pct`"
+        )
+    else:
+        lines.append(
+            "- **Final Overall Score (`0–100`)**: `0.50 * Track1_Score + 0.50 * Track2_Score - 0.50 * Mean_EN_Leak_Pct`"
+        )
     lines.append(
-        "- **Final Overall Score (`0–100`)**: `0.50 * Track1_Score + 0.50 * Track2_Score - 0.50 * Mean_EN_Leak_Pct`"
-    )
-    lines.append(
-        "  - *Hybrid (`hybrid_judge_lexical`)*: `Track1 = 0.55*Judge + 0.35*chrF++ + 0.10*Compliance`; "
+        "  - *Hybrid (`hybrid_judge_lexical`)*: `Track1/Track3 = 0.55*Judge + 0.35*chrF++ + 0.10*Compliance`; "
         "`Track2 = 0.50*Judge + 0.30*chrF++ + 0.10*Source_LID + 0.10*Compliance`"
     )
     lines.append(
-        "  - *Lexical-only (`lexical_only`)*: `Track1 = 0.80*chrF++ + 0.20*Compliance`; "
+        "  - *Lexical-only (`lexical_only`)*: `Track1/Track3 = 0.80*chrF++ + 0.20*Compliance`; "
         "`Track2 = 0.70*chrF++ + 0.15*Source_LID + 0.15*Compliance`"
     )
-    # Surface family-overlap note if a Qwen judge scores a Qwen model
     if any("qwen" in j.lower() for j in all_judges) and any("qwen" in s["model"].lower() for s in summaries):
         lines.append(
-            "- **Bias Disclosure**: A Qwen-family judge (`"
-            + ", ".join(all_judges)
-            + "`) evaluated models including a Qwen-family candidate; inspect Track 1/2 `chrF++` alongside Judge MQM scores."
+            "- **Bias Disclosure**: A Qwen-family judge evaluated models including a Qwen-family candidate; inspect Track chrF++ alongside Judge MQM scores."
         )
     lines.append("")
 
     lines.append("## Overall Translation Accuracy Summary")
     lines.append("")
     lines.append(
-        "| Model | Final Overall Score | Judge Model | Prompts / Targets | T1 Score | T2 Score | Judge MQM (T1 / T2) | chrF++ (T1 / T2) | Non-EN->Non-EN chrF++ (T1 / T2) | Source LID Acc | EN Leak |"
+        "| Model | Final Overall Score | Judge Model | Prompts / Targets | T1 Score | T2 Score | T3 (Hard) Score | Judge MQM (T1 / T2 / T3) | chrF++ (T1 / T2 / T3) | Source LID Acc | EN Leak |"
     )
     lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for s in sorted(summaries, key=lambda x: x["final_overall_score"], reverse=True):
         t1 = s["track1"]
-        t1ne = s["track1_non_en_to_non_en"]
         t2 = s["track2"]
-        t2ne = s["track2_non_en_to_non_en"]
+        t3 = s.get("track3", {})
         jm = ", ".join(s.get("judge_models", [])) or "none"
         j_t1 = f"{t1['mean_judge_overall']:.1f}" if "mean_judge_overall" in t1 else "-"
         j_t2 = f"{t2['mean_judge_overall']:.1f}" if "mean_judge_overall" in t2 else "-"
-        mean_leak = 0.5 * (t1["english_leak_pct"] + t2["english_leak_pct"])
+        j_t3 = f"{t3['mean_judge_overall']:.1f}" if "mean_judge_overall" in t3 else "-"
+        t3_sc = f"{s['track3_score']:.2f}" if "track3_score" in s else "-"
+        t3_chrf = f"{t3.get('corpus_chrf_pp', 0.0):.2f}" if t3.get("n_targets") else "-"
+        leaks = [t1["english_leak_pct"], t2["english_leak_pct"]]
+        if t3.get("n_targets"):
+            leaks.append(t3["english_leak_pct"])
+        mean_leak = sum(leaks) / len(leaks)
         lines.append(
             f"| `{s['model']}` | **{s['final_overall_score']:.2f}** | `{jm}` | "
-            f"{s['prompts']} / {s['total_targets']} | {s['track1_score']:.2f} | {s['track2_score']:.2f} | "
-            f"{j_t1} / {j_t2} | {t1['corpus_chrf_pp']:.2f} / {t2['corpus_chrf_pp']:.2f} | "
-            f"{t1ne['corpus_chrf_pp']:.2f} / {t2ne['corpus_chrf_pp']:.2f} | "
+            f"{s['prompts']} / {s['total_targets']} | {s['track1_score']:.2f} | {s['track2_score']:.2f} | {t3_sc} | "
+            f"{j_t1} / {j_t2} / {j_t3} | {t1['corpus_chrf_pp']:.2f} / {t2['corpus_chrf_pp']:.2f} / {t3_chrf} | "
             f"{t2['source_lid_pct']:.1f}% | {mean_leak:.1f}% |"
         )
 
-    lines.extend(["", "## Track 1: Auto-Detect Source -> Single Target (Pure Translation Accuracy)", ""])
+    lines.extend(["", "## Track 1: Auto-Detect Source -> Single Target (Low/Medium)", ""])
     lines.append(
         "| Model | Adapter | Samples | T1 Score | Judge MQM | chrF++ (All) | chrF++ (Non-EN->Non-EN) | Macro BLEU | Target Compliance | Mean Latency |"
     )
@@ -300,9 +374,41 @@ def generate_markdown_report(
             f"{t2['target_compliance_pct']:.1f}% | {s['targets_per_sec']:.3f} |"
         )
 
-    all_cats = sorted({c for s in summaries for c in s.get("by_category", {})})
-    if any(c != "standard" for c in all_cats):
-        lines.extend(["", "## Difficulty Category Breakdown (Mean chrF++ / Judge MQM)", ""])
+    if has_t3:
+        lines.extend(["", "## Track 3: Hard Challenge (Slang, Technical Jargon, Complex Syntax)", ""])
+        lines.append(
+            "| Model | Samples | T3 Score | Judge MQM | chrF++ (All) | chrF++ (Non-EN->Non-EN) | Macro BLEU | Target Compliance |"
+        )
+        lines.append("|---|---:|---:|---:|---:|---:|---:|---:|")
+        for s in sorted(summaries, key=lambda x: x.get("track3_score", 0.0), reverse=True):
+            t3 = s["track3"]
+            t3ne = s["track3_non_en_to_non_en"]
+            j_t3 = f"{t3['mean_judge_overall']:.1f}" if "mean_judge_overall" in t3 else "-"
+            lines.append(
+                f"| `{s['model']}` | {t3['n_targets']} | {s.get('track3_score', 0.0):.2f} | {j_t3} | "
+                f"{t3['corpus_chrf_pp']:.2f} | {t3ne['corpus_chrf_pp']:.2f} | {t3['macro_bleu']:.2f} | "
+                f"{t3['target_compliance_pct']:.1f}% |"
+            )
+
+    if any(s.get("by_difficulty_tier") for s in summaries):
+        lines.extend(["", "## Granular Difficulty Tier Breakdown (Low / Medium / Hard — chrF++ / Judge MQM)", ""])
+        lines.append("| Model | low | medium | hard |")
+        lines.append("|---|---:|---:|---:|")
+        for s in summaries:
+            cells = []
+            for dt in ("low", "medium", "hard"):
+                info = s.get("by_difficulty_tier", {}).get(dt)
+                if not info:
+                    cells.append("-")
+                elif "mean_judge_overall" in info:
+                    cells.append(f"{info['mean_chrf_pp']:.1f} / {info['mean_judge_overall']:.1f}")
+                else:
+                    cells.append(f"{info['mean_chrf_pp']:.1f}")
+            lines.append(f"| `{s['model']}` | " + " | ".join(cells) + " |")
+
+    all_cats = sorted({c for s in summaries for c in s.get("by_category", {}) if c != "standard"})
+    if all_cats:
+        lines.extend(["", "## Hard Category Breakdown (chrF++ / Judge MQM)", ""])
         cat_header = "| Model | " + " | ".join(all_cats) + " |"
         cat_sep = "|---|" + "|".join(["---:"] * len(all_cats)) + "|"
         lines.extend([cat_header, cat_sep])
@@ -318,7 +424,7 @@ def generate_markdown_report(
                     cells.append(f"{info['mean_chrf_pp']:.1f}")
             lines.append(f"| `{s['model']}` | " + " | ".join(cells) + " |")
 
-    lines.extend(["", "## Per-Source-Language Mean chrF++ (Track 1 + Track 2 Combined)", ""])
+    lines.extend(["", "## Per-Source-Language Mean chrF++ (All Tracks Combined)", ""])
     src_header = "| Model | " + " | ".join(ALL_ISOS) + " |"
     src_sep = "|---|" + "|".join(["---:"] * len(ALL_ISOS)) + "|"
     lines.extend([src_header, src_sep])
@@ -329,7 +435,7 @@ def generate_markdown_report(
         )
         lines.append(f"| `{s['model']}` | {vals} |")
 
-    lines.extend(["", "## Per-Target-Language Mean chrF++ (Track 1 + Track 2 Combined)", ""])
+    lines.extend(["", "## Per-Target-Language Mean chrF++ (All Tracks Combined)", ""])
     tgt_header = "| Model | " + " | ".join(ALL_ISOS) + " |"
     tgt_sep = "|---|" + "|".join(["---:"] * len(ALL_ISOS)) + "|"
     lines.extend([tgt_header, tgt_sep])
@@ -345,7 +451,7 @@ def generate_markdown_report(
         lines.append(f"### `{s['model']}`")
         for smp in s.get("samples", []):
             lines.append(
-                f"- **{smp['item_id']}** (`{smp['pair']}`, `{smp['category']}`, chrF++ `{smp['chrf_pp']}`):  "
+                f"- **{smp['item_id']}** (`{smp['pair']}`, `{smp['difficulty_tier']}/{smp['category']}`, chrF++ `{smp['chrf_pp']}`):  "
             )
             lines.append(f"  - Src: `{smp['source']}`")
             lines.append(f"  - Ref: `{smp['reference']}`")

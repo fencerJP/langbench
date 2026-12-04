@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0] - 2026-12-04
+### Added
+- Integrated `hard_challenge` as **Track 3** inside every manifest (`smoke`, `fast`, `full`) alongside Track 1 (`detect_single`) and Track 2 (`detect_multi`).
+- Granular `low`, `medium`, and `hard` difficulty tier classification and reporting (`by_difficulty_tier`).
+- Automated **Prompt Parity** verification in comparative reports (`check_prompt_parity`).
+- OpenRouter / remote Bearer-token judge support (`--api-key-file`, `--remote-model`) and `llama-server --list-devices` VRAM fallback.
+- Git ignore rules for `.secret/` and `.openrouter-key`.
+
 ## [0.2.0] - 2026-12-04
 ### Added
 - Composite `Final Overall Score` (`0–100`) combining Track 1, Track 2, MQM judge accuracy, `chrF++`, target compliance, source LID accuracy, and English-leak penalty.

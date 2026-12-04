@@ -9,9 +9,10 @@ Most multilingual translation benchmarks evaluate `en -> X` or `X -> en` separat
 LangBench enforces:
 - **Zero source-language hints** in every prompt.
 - **Balanced non-English-to-non-English pairs** across 14 languages (182 directed pairs).
-- **Two complementary tracks**:
-  - **Track 1 (`detect_single`)**: Auto-detect source language and output a single target language directly.
-  - **Track 2 (`detect_multi`)**: Auto-detect source language and output 3 diverse target languages + `detected_language` in a single JSON prompt.
+- **Three complementary tracks** (embedded in every tier manifest with 100% prompt parity):
+  - **Track 1 (`detect_single`)**: Auto-detect source language and output a single target language (`low` and `medium` difficulty).
+  - **Track 2 (`detect_multi`)**: Auto-detect source language and output 3 diverse target languages + `detected_language` in a single JSON prompt (`low` and `medium` difficulty).
+  - **Track 3 (`hard_challenge`)**: Auto-detect source language and output a single target language on `hard` slang, technical jargon, and complex syntax items.
 
 ## 2. Language Selection (14 Languages, 9 Families, 7 Scripts)
 Includes all 6 required languages (`es`, `en`, `zh`, `ko`, `ru`, `ja`) plus 8 high-speaker, typologically diverse languages (`hi`, `ar`, `fr`, `pt`, `id`, `sw`, `tr`, `vi`), spanning:
@@ -36,16 +37,16 @@ For any future incomplete parallel dataset, `langbench fill-gaps` implements **M
    - `Qwen3.8-27B-Cold-Fusion`: Launched with `--chat-template-kwargs '{"enable_thinking": false}'` and `<think>` stripping in parser.
    - `Hy-MT3-30B-A3B` & `Hy-MT3-7B`: Standard chat completions with `<think>` stripping fallback.
 4. **Hardware & VRAM Safety**: Pre-launch `nvidia-smi` free-memory check reserves 2500 MiB headroom on the 16 GB V100 (co-existing with active workloads), offloading $\le 5.5\text{ GB}$ models (`Hy-MT3-7B`, `plamo-3-translate-8b`) to GPU and running larger 15–28 GB models safely on the 24-thread AVX-512 CPU + 121 GB RAM.
-5. **Statistical Tiering & Resumability**: Deterministic seeded `smoke` (28 prompts / 56 target evals), `hard` (28 high-difficulty prompts / 56 target evals), `fast` (140 / 252), and `full` (868 / 1,148) manifests with append-only resumable JSONL output.
+5. **Statistical Tiering, Prompt Parity & Resumability**: Deterministic seeded `smoke` (18 prompts: 6 T1 + 6 T2 + 6 T3 = 30 target evals across `low`/`medium`/`hard`), `fast` (168 / 280), and `full` (910 / 1,190) manifests with append-only resumable JSONL output and automated prompt-parity verification in reports.
 
-## 5. High-Level Hard Tier, Final Overall Score & Judge Attribution
-- **High-Level `hard` Manifest (`data/manifests/hard.jsonl`)**: `28` difficulty-filtered prompts (`14` Track 1 + `14` Track 2 = `56` target evals across all 14 languages) stratified across three hard categories (`src/langbench/hard_suite.py`):
-  - `slang_colloquial`: Informal dialogue, slang, contractions, exclamations, and social/speech registers.
-  - `technical_jargon`: Scientific, medical, engineering, and unit/acronym-dense segments (with uppercase-shouting guards).
-  - `complex_literary`: Multi-clause, semicolon/em-dash/colon-heavy, and literary register sentences.
+## 5. High-Level Hard Tier (Track 3), Low/Medium/Hard Tiers, Final Overall Score & Judge Attribution
+- **Granular Difficulty Tiers (`low`, `medium`, `hard`)** (`src/langbench/hard_suite.py`):
+  - `low`: Shorter, simpler segments (`25–99` chars in EN, low structural/lexical complexity).
+  - `medium`: Moderate complexity or longer standard segments ($\ge 100$ chars or `score >= 1.5`).
+  - `hard`: High-difficulty Track 3 (`hard_challenge`) items (`slang_colloquial`, `technical_jargon`, `complex_literary`, with uppercase-shouting guards).
   - Plus `CURATED_STRESS_SEEDS` (6 non-English-origin extreme slang/technical stress seeds expandable via `langbench fill-gaps`).
-- **Final Overall Score (`0–100`)**: Composite deliverable combining Track 1 and Track 2 (`0.50 * Track1_Score + 0.50 * Track2_Score - 0.50 * Mean_EN_Leak_Pct`):
-  - *Hybrid mode (`hybrid_judge_lexical`)*: `Track1 = 0.55*Judge + 0.35*chrF++ + 0.10*Compliance`, `Track2 = 0.50*Judge + 0.30*chrF++ + 0.10*Source_LID + 0.10*Compliance`.
-  - *Lexical-only fallback (`lexical_only`)*: `Track1 = 0.80*chrF++ + 0.20*Compliance`, `Track2 = 0.70*chrF++ + 0.15*Source_LID + 0.15*Compliance`.
-- **Explicit Judge Attribution**: Every judged JSONL record and Markdown/JSON report explicitly records the `judge_model` name (plus a family-overlap bias disclosure when a judge shares a model family with a candidate).
+- **Final Overall Score (`0–100`)**: Composite deliverable combining all 3 tracks (`0.35 * Track1_Score + 0.35 * Track2_Score + 0.30 * Track3_Score - 0.50 * Mean_EN_Leak_Pct`; 50/50 fallback when Track 3 is absent):
+  - *Hybrid mode (`hybrid_judge_lexical`)*: `Track1/Track3 = 0.55*Judge + 0.35*chrF++ + 0.10*Compliance`, `Track2 = 0.50*Judge + 0.30*chrF++ + 0.10*Source_LID + 0.10*Compliance`.
+  - *Lexical-only fallback (`lexical_only`)*: `Track1/Track3 = 0.80*chrF++ + 0.20*Compliance`, `Track2 = 0.70*chrF++ + 0.15*Source_LID + 0.15*Compliance`.
+- **Explicit Judge Attribution**: Every judged JSONL record and Markdown/JSON report explicitly records the `judge_model` name (supporting both local `llama-server` and remote OpenAI-compatible/OpenRouter judges via `--api-key-file` and `--remote-model`).
 
